@@ -1,0 +1,44 @@
+flowchart TB
+    %% ==================== EXTERNAL INPUTS ====================
+    USER["Finance Auditor / User<br/>Browser (http://localhost:8501)"]
+    VOL[("Host Bind Volumes (:rw)<br/>./data/ (PDF, DOCX, PNG, JSON)<br/>./outputs/reports/ (vN.json, vN.html)")]
+    CFG["Config & Governance (:ro)<br/>rules.yaml · pipeline.yaml<br/>11 YAML Personas · prompts/*.md"]
+
+    %% ==================== DOCKER BRIDGE NETWORK ====================
+    subgraph NET["Docker Compose Bridge Network: audit-net (6 Services · Non-Root)"]
+        direction TB
+
+        UI["streamlit-ui (v2.0.2 · :8501)<br/>Dashboard · Review · Documents · Audit Assistant"]
+        ERP["mock-erp (v2.0.2 · :8001 -> :8000)<br/>Read-Only ERP API (/po, /vendor, /sku)"]
+
+        subgraph AGENT["agent (v2.1.0 · :8000) — FastAPI (16 Routes) · FolderMonitor (3s) · LiteLLM Router"]
+            direction TB
+            SG1["1. Ingestion Subgraph<br/>BLAKE3 Dedup -> Extract (PDF/DOCX/OCR)<br/>Lang Detect & Translate -> Decimal JSON"]
+            SG2["2. Validation & HITL Subgraph<br/>Corrections Overlay -> Data & ERP (+ LLM)<br/>JSON/HTML5/PDF Reports -> HITL interrupt() (<=3)"]
+            SG3["3. Indexing Subgraph<br/>Contextual Chunks (uuid5)<br/>Dense 1024-d + BM25 Sparse -> Upsert"]
+            SG4["4. Query / Audit Assistant Subgraph (POST /query)<br/>Built-in Help | Redis Cache -> Router -> Guarded RO SQL  OR  Hybrid RAG + RAGAS Triad"]
+
+            SG1 --> SG2 --> SG3
+        end
+
+        PG[("postgres:16 (:5432 · pgdata)<br/>Durable System of Record<br/>audit.* | agent.* | erp.* (3 Roles)")]
+        QD[("qdrant:v1.17.1 (:6333 · qdrant_data)<br/>Derived Hybrid Vector Index<br/>Dense Cosine + BM25 RRF (Rebuildable)")]
+        RD[("redis:7 (:6379 · No Volume)<br/>Ephemeral 256MB LRU Cache<br/>Q&A / LLM Cache + rag:generation")]
+
+        UI -->|"HTTP API (Upload, HITL, HTML/PDF, Q&A)"| AGENT
+        UI -->|"RO SQL (audit_reader)"| PG
+        AGENT -->|"HTTP Only (Strict Service Boundary)"| ERP
+        ERP -->|"RO SQL (erp_service)"| PG
+        AGENT -->|"R/W audit.* & agent.* / RO SQL"| PG
+        AGENT <-->|"Hybrid Upsert & Search"| QD
+        AGENT <-->|"Cache & Gen Counter"| RD
+    end
+
+    %% ==================== EXTERNAL CLOUD AI ====================
+    AWS["AWS Bedrock (External Cloud AI)<br/>Chat: Haiku 4.5 · Command R+ · Nova 2 Lite<br/>Embed & Rerank: Cohere Embed v3 · Titan v1 · Rerank 3.5"]
+
+    %% ==================== EXTERNAL FLOWS ====================
+    USER -->|"HTTP :8501"| UI
+    VOL <-->|"Bind Mount :rw"| AGENT
+    CFG -->|"Bind Mount :ro"| AGENT
+    AGENT -->|"HTTPS via LiteLLM Failover"| AWS

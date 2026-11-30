@@ -1,0 +1,44 @@
+PROPRIETARY LICENSE — INTERNAL TRAINING AND EVALUATION ONLY
+
+Copyright (c) 2026 Infosys Limited. All rights reserved.
+
+This repository, including all source code, configuration files, prompts,
+documentation, mock data, and associated artifacts (collectively, the
+"Software"), was created as part of an internal corporate training capstone
+program at Infosys Limited.
+
+1. Permitted Use
+   Access to and use of this Software is granted solely to authorized Infosys
+   Limited personnel, instructors, mentors, and evaluators for the limited
+   purpose of reviewing, executing, testing, and evaluating this capstone
+   submission.
+
+2. Restrictions
+   Except as expressly permitted in Section 1 or with prior written
+   authorization from Infosys Limited, no person or entity may:
+   - Copy, reproduce, distribute, publish, or disclose the Software (in whole
+     or in part) outside this private repository;
+   - Use the Software for commercial purposes, client delivery, or production
+     deployment;
+   - Sublicense, sell, assign, or transfer any rights in the Software to any
+     third party.
+
+3. Confidentiality
+   The Software and any associated training materials are proprietary and
+   confidential to Infosys Limited and must be handled in accordance with
+   applicable Infosys Limited information security and confidentiality
+   policies.
+
+4. Third-Party Components
+   This Software relies on third-party open-source libraries, container base
+   images, and external services (as specified in the project dependency and
+   container configuration files). All third-party components remain the
+   property of their respective owners and are governed by their own
+   applicable licenses.
+
+5. Disclaimer of Warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL
+   INFOSYS LIMITED BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
+   ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.

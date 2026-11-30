@@ -1,0 +1,499 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1120" width="1600" height="1120" role="img" aria-labelledby="lg-title lg-desc">
+  <title id="lg-title">AI Invoice Auditor — LangGraph Orchestration Diagram</title>
+  <desc id="lg-desc">Complete LangGraph workflow diagram showing the Main Graph router and all four compiled subgraphs: Ingestion, Validation and HITL, Indexing, and Query (SQL and Hybrid RAG).</desc>
+
+  <defs>
+    <style>
+      .font { font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+      .title { font-size: 24px; font-weight: 800; fill: #0f172a; letter-spacing: -0.4px; }
+      .subtitle { font-size: 13px; font-weight: 500; fill: #475569; }
+      .panel-title { font-size: 14px; font-weight: 750; fill: #0f172a; }
+      .panel-sub { font-size: 11px; font-weight: 500; fill: #475569; }
+      .node-text { font-size: 11.2px; font-weight: 650; fill: #0f172a; }
+      .node-sub { font-size: 9.4px; font-weight: 500; fill: #475569; }
+      .pill-text { font-size: 10.2px; font-weight: 700; }
+      .edge-lbl { font-size: 9.5px; font-weight: 650; fill: #1e293b; }
+      .err-lbl { font-size: 9.5px; font-weight: 700; fill: #b91c1c; }
+      .legend-text { font-size: 10.8px; font-weight: 550; fill: #334155; }
+    </style>
+
+    <filter id="shadow" x="-3%" y="-5%" width="106%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1600" height="1120" fill="#f8fafc"/>
+
+  <!-- ==================== HEADER ==================== -->
+  <text x="800" y="38" text-anchor="middle" class="font title">AI Invoice Auditor — LangGraph Orchestration</text>
+  <text x="800" y="59" text-anchor="middle" class="font subtitle">Main Graph (PostgresSaver Checkpointer in agent.* schema) · 4 Compiled Subgraphs · 41 Functional Nodes</text>
+
+  <!-- ==================== MAIN GRAPH ROUTER STRIP ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="28" y="76" width="1544" height="142" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
+    <rect x="28" y="76" width="1544" height="32" rx="14" fill="#eff6ff"/>
+    <rect x="28" y="96" width="1544" height="12" fill="#eff6ff"/>
+    <line x1="28" y1="108" x2="1572" y2="108" stroke="#dbeafe" stroke-width="1"/>
+    <text x="46" y="97" class="font panel-title">Main Graph Entry &amp; Subgraph Chaining  (workflows/main_graph.py)</text>
+    <text x="1554" y="97" text-anchor="end" class="font panel-sub">thread_id: inv-&lt;id&gt; | inv-&lt;id&gt;-r&lt;hex&gt; | q-&lt;uuid&gt;</text>
+
+    <!-- __start__ -->
+    <rect x="48" y="136" width="92" height="34" rx="17" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="94" y="157" text-anchor="middle" class="font node-text" fill="#1e3a8a">__start__</text>
+
+    <!-- Branch 1: ingest -> ingestion -> validation -> indexing -> __end__ -->
+    <polyline points="140,145 170,145 170,130 277,130" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <rect x="180" y="116" width="84" height="16" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="222" y="127" text-anchor="middle" class="font edge-lbl">mode=ingest</text>
+
+    <rect x="280" y="114" width="176" height="32" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.4"/>
+    <text x="368" y="134" text-anchor="middle" class="font node-text">1. ingestion subgraph</text>
+
+    <line x1="456" y1="130" x2="625" y2="130" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <rect x="488" y="121" width="104" height="17" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="540" y="132.5" text-anchor="middle" class="font edge-lbl">status=extracted</text>
+
+    <rect x="628" y="114" width="212" height="32" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+    <text x="734" y="134" text-anchor="middle" class="font node-text">2. validation + HITL subgraph</text>
+
+    <line x1="840" y1="130" x2="1017" y2="130" stroke="#059669" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-green)"/>
+    <rect x="866" y="121" width="124" height="17" rx="8" fill="#ffffff" stroke="#a7f3d0"/>
+    <text x="928" y="132.5" text-anchor="middle" class="font edge-lbl">final decision</text>
+
+    <rect x="1020" y="114" width="184" height="32" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="1112" y="134" text-anchor="middle" class="font node-text">3. indexing subgraph</text>
+
+    <polyline points="1204,130 1424,130 1424,146 1457,146" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+    <!-- Branch 2: revalidate -> load_for_revalidation -> validation -->
+    <polyline points="140,153 170,153 170,174 277,174" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
+    <rect x="176" y="160" width="94" height="16" rx="8" fill="#ffffff" stroke="#fde68a"/>
+    <text x="223" y="171" text-anchor="middle" class="font edge-lbl">mode=revalidate</text>
+
+    <rect x="280" y="158" width="176" height="32" rx="8" fill="#fefce8" stroke="#ca8a04" stroke-width="1.4"/>
+    <text x="368" y="178" text-anchor="middle" class="font node-text">load_for_revalidation</text>
+
+    <polyline points="456,174 734,174 734,149" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
+    <rect x="536" y="165" width="104" height="17" rx="8" fill="#ffffff" stroke="#fde68a"/>
+    <text x="588" y="176.5" text-anchor="middle" class="font edge-lbl">status=extracted</text>
+
+    <!-- Branch 3: query -> query subgraph -> __end__ -->
+    <polyline points="94,170 94,204 854,204 854,174 1017,174" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-purple)"/>
+    <rect x="874" y="165" width="90" height="17" rx="8" fill="#ffffff" stroke="#ddd6fe"/>
+    <text x="919" y="176.5" text-anchor="middle" class="font edge-lbl">mode=query</text>
+
+    <rect x="1020" y="158" width="184" height="32" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+    <text x="1112" y="178" text-anchor="middle" class="font node-text">4. query subgraph</text>
+
+    <polyline points="1204,174 1424,174 1424,158 1457,158" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+
+    <text x="1314" y="155" text-anchor="middle" class="font node-sub">dup / failed / val_err → __end__</text>
+
+    <!-- __end__ -->
+    <rect x="1460" y="136" width="92" height="34" rx="17" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.6"/>
+    <text x="1506" y="157" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+  </g>
+
+  <!-- ==================== SUBGRAPH 1: INGESTION (LEFT-TOP) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="28" y="234" width="760" height="552" rx="14" fill="#ffffff" stroke="#3b82f6" stroke-width="1.7"/>
+    <rect x="28" y="234" width="760" height="34" rx="14" fill="#eff6ff"/>
+    <rect x="28" y="256" width="760" height="12" fill="#eff6ff"/>
+    <line x1="28" y1="268" x2="788" y2="268" stroke="#dbeafe" stroke-width="1"/>
+    <text x="46" y="256" class="font panel-title">Subgraph 1: ingestion</text>
+    <text x="770" y="256" text-anchor="end" class="font panel-sub">13 nodes · workflows/ingestion/graph.py</text>
+
+    <!-- Row 1: compute_checksum -> attach_metadata -> check_duplicate -->
+    <rect x="48" y="288" width="154" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="125" y="311" text-anchor="middle" class="font node-text">compute_checksum</text>
+
+    <line x1="202" y1="307" x2="237" y2="307" stroke="#2563eb" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+
+    <rect x="240" y="288" width="150" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="315" y="311" text-anchor="middle" class="font node-text">attach_metadata</text>
+
+    <line x1="390" y1="307" x2="425" y2="307" stroke="#2563eb" stroke-width="1.7" marker-end="url(#arr-blue)"/>
+
+    <rect x="428" y="288" width="150" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="503" y="311" text-anchor="middle" class="font node-text">check_duplicate</text>
+
+    <!-- Fan out from check_duplicate to extract_pdf / extract_docx / extract_image -->
+    <polyline points="480,326 480,350 125,350 125,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="494,326 494,350 290,350 290,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="508,326 508,350 455,350 455,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+
+    <rect x="58" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="125" y="401" text-anchor="middle" class="font node-text">extract_pdf</text>
+
+    <rect x="223" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="290" y="401" text-anchor="middle" class="font node-text">extract_docx</text>
+
+    <rect x="388" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="455" y="401" text-anchor="middle" class="font node-text">extract_image</text>
+
+    <!-- Converge into detect_language -->
+    <polyline points="125,416 125,438 290,438 290,459" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <line x1="290" y1="416" x2="290" y2="459" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="455,416 455,438 290,438" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+
+    <!-- Row 3: detect_language -> (optional translate) -> parse_structured -->
+    <rect x="210" y="462" width="160" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="290" y="485" text-anchor="middle" class="font node-text">detect_language</text>
+
+    <!-- Non-English branch -> translate -->
+    <polyline points="370,481 455,481 455,509" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <rect x="380" y="471" width="66" height="16" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="413" y="482" text-anchor="middle" class="font edge-lbl">non-EN</text>
+
+    <rect x="388" y="512" width="134" height="36" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="455" y="534" text-anchor="middle" class="font node-text">translate</text>
+
+    <!-- English skip -> parse_structured -->
+    <line x1="290" y1="500" x2="290" y2="559" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <rect x="242" y="519" width="96" height="16" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="290" y="530" text-anchor="middle" class="font edge-lbl">EN (≥ 0.90)</text>
+
+    <!-- translate -> parse_structured -->
+    <polyline points="455,548 455,581 373,581" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+
+    <!-- Row 4: parse_structured -> persist_ingestion -> archive_file -->
+    <rect x="210" y="562" width="160" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="290" y="585" text-anchor="middle" class="font node-text">parse_structured</text>
+
+    <line x1="290" y1="600" x2="290" y2="635" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+
+    <rect x="210" y="638" width="160" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="290" y="661" text-anchor="middle" class="font node-text">persist_ingestion</text>
+
+    <line x1="290" y1="676" x2="290" y2="715" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+
+    <rect x="210" y="718" width="160" height="38" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+    <text x="290" y="741" text-anchor="middle" class="font node-text">archive_file</text>
+
+    <!-- Side-by-side duplicate & error terminal handlers (ZERO crossings!) -->
+    <rect x="448" y="638" width="144" height="38" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.4"/>
+    <text x="520" y="661" text-anchor="middle" class="font node-text">record_duplicate</text>
+
+    <!-- check_duplicate -> record_duplicate (clean vertical lane at x=556, right of extract_image & translate) -->
+    <polyline points="556,326 556,635" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+    <g transform="translate(556, 466) rotate(-90)">
+      <rect x="-42" y="-9" width="84" height="18" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="0" y="3.5" text-anchor="middle" class="font edge-lbl">duplicate</text>
+    </g>
+
+    <!-- persist_ingestion -> record_duplicate (straight horizontal) -->
+    <line x1="370" y1="657" x2="445" y2="657" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+    <rect x="378" y="638" width="60" height="15" rx="7" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="408" y="648.5" text-anchor="middle" class="font edge-lbl">race dup</text>
+
+    <!-- handle_failure (far right column x=618..762, clean dedicated red error rail at x=690) -->
+    <rect x="618" y="638" width="144" height="38" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="690" y="661" text-anchor="middle" class="font node-text" fill="#991b1b">handle_failure</text>
+
+    <line x1="690" y1="307" x2="690" y2="635" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-red)"/>
+    <circle cx="690" cy="307" r="3.5" fill="#dc2626"/>
+    <g transform="translate(690, 466) rotate(-90)">
+      <rect x="-78" y="-9" width="156" height="18" rx="8" fill="#ffffff" stroke="#fecaca"/>
+      <text x="0" y="3.5" text-anchor="middle" class="font err-lbl">any guarded step error</text>
+    </g>
+
+    <!-- Subgraph END pill -->
+    <rect x="640" y="718" width="100" height="38" rx="19" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="690" y="741" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+
+    <!-- Clean convergence into __end__ -->
+    <line x1="370" y1="737" x2="637" y2="737" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+    <polyline points="520,676 520,737" fill="none" stroke="#475569" stroke-width="1.6"/>
+    <line x1="690" y1="676" x2="690" y2="715" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  </g>
+
+  <!-- ==================== SUBGRAPH 3: INDEXING (LEFT-BOTTOM) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="28" y="806" width="760" height="202" rx="14" fill="#ffffff" stroke="#7c3aed" stroke-width="1.7"/>
+    <rect x="28" y="806" width="760" height="34" rx="14" fill="#f5f3ff"/>
+    <rect x="28" y="828" width="760" height="12" fill="#f5f3ff"/>
+    <line x1="28" y1="840" x2="788" y2="840" stroke="#ddd6fe" stroke-width="1"/>
+    <text x="46" y="828" class="font panel-title">Subgraph 3: indexing</text>
+    <text x="770" y="828" text-anchor="end" class="font panel-sub">5 nodes · workflows/indexing/graph.py · failure isolated via index_status</text>
+
+    <!-- Horizontal 4-node pipeline -->
+    <rect x="46" y="864" width="142" height="40" rx="8" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="117" y="888" text-anchor="middle" class="font node-text">build_documents</text>
+
+    <line x1="188" y1="884" x2="211" y2="884" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="214" y="864" width="144" height="40" rx="8" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="286" y="888" text-anchor="middle" class="font node-text">chunk_and_embed</text>
+
+    <line x1="358" y1="884" x2="381" y2="884" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="384" y="864" width="134" height="40" rx="8" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="451" y="888" text-anchor="middle" class="font node-text">upsert_vectors</text>
+
+    <line x1="518" y1="884" x2="541" y2="884" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="544" y="864" width="124" height="40" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+    <text x="606" y="888" text-anchor="middle" class="font node-text">mark_indexed</text>
+
+    <!-- Error rail below -> index_failed -->
+    <polyline points="117,904 117,928 451,928 451,904" fill="none" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <line x1="286" y1="904" x2="286" y2="928" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <line x1="286" y1="928" x2="286" y2="949" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-red)"/>
+    <rect x="228" y="919" width="116" height="16" rx="8" fill="#ffffff" stroke="#fecaca"/>
+    <text x="286" y="930" text-anchor="middle" class="font err-lbl">embed / Qdrant error</text>
+
+    <rect x="220" y="952" width="132" height="36" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="286" y="974" text-anchor="middle" class="font node-text" fill="#991b1b">index_failed</text>
+
+    <!-- __end__ -->
+    <rect x="688" y="910" width="82" height="36" rx="18" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="729" y="932" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+
+    <polyline points="668,884 729,884 729,907" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+    <polyline points="352,970 729,970 729,949" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  </g>
+
+  <!-- ==================== SUBGRAPH 2: VALIDATION + HITL (RIGHT-TOP) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="812" y="234" width="760" height="304" rx="14" fill="#ffffff" stroke="#d97706" stroke-width="1.7"/>
+    <rect x="812" y="234" width="760" height="34" rx="14" fill="#fffbeb"/>
+    <rect x="812" y="256" width="760" height="12" fill="#fffbeb"/>
+    <line x1="812" y1="268" x2="1572" y2="268" stroke="#fde68a" stroke-width="1"/>
+    <text x="830" y="256" class="font panel-title">Subgraph 2: validation + HITL</text>
+    <text x="1554" y="256" text-anchor="end" class="font panel-sub">8 nodes · workflows/validation/graph.py · max_review_cycles = 3</text>
+
+    <!-- Row 1: prepare_validation -> data_validation -> business_validation -> generate_report -->
+    <rect x="832" y="290" width="152" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="908" y="314" text-anchor="middle" class="font node-text">prepare_validation</text>
+
+    <line x1="984" y1="310" x2="1011" y2="310" stroke="#d97706" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+    <rect x="1014" y="290" width="142" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="1085" y="314" text-anchor="middle" class="font node-text">data_validation</text>
+
+    <line x1="1156" y1="310" x2="1183" y2="310" stroke="#d97706" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+    <rect x="1186" y="290" width="160" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="1266" y="314" text-anchor="middle" class="font node-text">business_validation</text>
+
+    <line x1="1346" y1="310" x2="1373" y2="310" stroke="#d97706" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+    <rect x="1376" y="290" width="152" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="1452" y="314" text-anchor="middle" class="font node-text">generate_report</text>
+
+    <!-- Down from generate_report -> human_decision (HITL interrupt) -->
+    <line x1="1452" y1="330" x2="1452" y2="379" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+    <rect x="1364" y="382" width="176" height="48" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
+    <text x="1452" y="403" text-anchor="middle" class="font node-text" fill="#78350f">human_decision</text>
+    <text x="1452" y="419" text-anchor="middle" class="font node-sub">interrupt() · HITL pause</text>
+
+    <!-- Loop back: human_decision -> record_feedback -> prepare_validation -->
+    <line x1="1364" y1="406" x2="1159" y2="406" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <rect x="1182" y="397" width="156" height="17" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="1260" y="408.5" text-anchor="middle" class="font edge-lbl">manual_review (cycle &lt; 3)</text>
+
+    <rect x="1008" y="386" width="148" height="40" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+    <text x="1082" y="410" text-anchor="middle" class="font node-text">record_feedback</text>
+
+    <polyline points="1008,406 908,406 908,333" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <rect x="850" y="366" width="116" height="17" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="908" y="377.5" text-anchor="middle" class="font edge-lbl">re-validate loop</text>
+
+    <!-- Finalize branch: human_decision -> finalize -> __end__ -->
+    <line x1="1452" y1="430" x2="1452" y2="473" stroke="#059669" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-green)"/>
+    <rect x="1352" y="442" width="200" height="17" rx="8" fill="#ffffff" stroke="#a7f3d0"/>
+    <text x="1452" y="453.5" text-anchor="middle" class="font edge-lbl">approve / reject / 4th manual_review</text>
+
+    <rect x="1376" y="476" width="152" height="40" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+    <text x="1452" y="500" text-anchor="middle" class="font node-text">finalize</text>
+
+    <!-- Error branch: validation_failed -->
+    <rect x="832" y="476" width="156" height="40" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="910" y="500" text-anchor="middle" class="font node-text" fill="#991b1b">validation_failed</text>
+
+    <polyline points="1082,426 1082,452 910,452 910,473" fill="none" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-red)"/>
+    <rect x="920" y="443" width="152" height="17" rx="8" fill="#ffffff" stroke="#fecaca"/>
+    <text x="996" y="454.5" text-anchor="middle" class="font err-lbl">ERP down / guarded error</text>
+
+    <!-- __end__ pill -->
+    <rect x="1152" y="478" width="96" height="36" rx="18" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="1200" y="500" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+
+    <line x1="1376" y1="496" x2="1251" y2="496" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+    <line x1="988" y1="496" x2="1149" y2="496" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  </g>
+
+  <!-- ==================== SUBGRAPH 4: QUERY (RIGHT-BOTTOM) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="812" y="556" width="760" height="452" rx="14" fill="#ffffff" stroke="#059669" stroke-width="1.7"/>
+    <rect x="812" y="556" width="760" height="34" rx="14" fill="#ecfdf5"/>
+    <rect x="812" y="578" width="760" height="12" fill="#ecfdf5"/>
+    <line x1="812" y1="590" x2="1572" y2="590" stroke="#a7f3d0" stroke-width="1"/>
+    <text x="830" y="578" class="font panel-title">Subgraph 4: query (SQL &amp; Hybrid RAG)</text>
+    <text x="1554" y="578" text-anchor="end" class="font panel-sub">14 nodes · workflows/query/graph.py · zero re-extraction</text>
+
+    <!-- Top Entry Row: prepare_query -> check_cache -> route_query -->
+    <rect x="832" y="622" width="144" height="38" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="904" y="645" text-anchor="middle" class="font node-text">prepare_query</text>
+
+    <line x1="976" y1="641" x2="1013" y2="641" stroke="#059669" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+
+    <rect x="1016" y="622" width="136" height="38" rx="8" fill="#fff1f2" stroke="#e11d48" stroke-width="1.3"/>
+    <text x="1084" y="645" text-anchor="middle" class="font node-text">check_cache</text>
+
+    <line x1="1152" y1="641" x2="1195" y2="641" stroke="#059669" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+    <rect x="1156" y="625" width="34" height="15" rx="7" fill="#ffffff" stroke="#a7f3d0"/>
+    <text x="1173" y="635.5" text-anchor="middle" class="font edge-lbl">miss</text>
+
+    <rect x="1198" y="622" width="136" height="38" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+    <text x="1266" y="645" text-anchor="middle" class="font node-text">route_query</text>
+
+    <!-- Fast exits from prepare_query (built-in assistant) & check_cache (hit) -> top-right __end__ -->
+    <rect x="1454" y="622" width="96" height="38" rx="19" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="1502" y="645" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+
+    <polyline points="904,622 904,606 1502,606 1502,619" fill="none" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+    <line x1="1084" y1="622" x2="1084" y2="606" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <rect x="1116" y="597" width="234" height="17" rx="8" fill="#ffffff" stroke="#ddd6fe"/>
+    <text x="1233" y="608.5" text-anchor="middle" class="font edge-lbl">built-in assistant reply / Redis cache hit</text>
+
+    <!-- Route Split: SQL vs RAG -->
+    <polyline points="1230,660 1230,678 1042,678 1042,695" fill="none" stroke="#059669" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+    <rect x="1084" y="669" width="38" height="16" rx="8" fill="#ffffff" stroke="#a7f3d0"/>
+    <text x="1103" y="680" text-anchor="middle" class="font edge-lbl">sql</text>
+
+    <line x1="1266" y1="660" x2="1266" y2="695" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+    <rect x="1272" y="669" width="38" height="16" rx="8" fill="#ffffff" stroke="#ddd6fe"/>
+    <text x="1291" y="680" text-anchor="middle" class="font edge-lbl">rag</text>
+
+    <!-- SQL Column -->
+    <rect x="974" y="698" width="136" height="36" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="1042" y="720" text-anchor="middle" class="font node-text">generate_sql</text>
+
+    <line x1="1042" y1="734" x2="1042" y2="757" stroke="#059669" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+
+    <rect x="974" y="760" width="136" height="36" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="1042" y="782" text-anchor="middle" class="font node-text">execute_sql</text>
+
+    <line x1="1042" y1="796" x2="1042" y2="819" stroke="#059669" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+
+    <rect x="974" y="822" width="136" height="36" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
+    <text x="1042" y="844" text-anchor="middle" class="font node-text">answer_from_sql</text>
+
+    <!-- SQL Fallback to RAG (generate_sql / execute_sql -> retrieve) -->
+    <line x1="1110" y1="716" x2="1195" y2="716" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+    <polyline points="1110,778 1152,778 1152,716" fill="none" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <rect x="1116" y="739" width="72" height="16" rx="8" fill="#ffffff" stroke="#fde68a"/>
+    <text x="1152" y="750" text-anchor="middle" class="font edge-lbl">SQL fallback</text>
+
+    <!-- RAG Column -->
+    <rect x="1198" y="698" width="136" height="36" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="1266" y="720" text-anchor="middle" class="font node-text">retrieve</text>
+
+    <line x1="1266" y1="734" x2="1266" y2="757" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="1198" y="760" width="136" height="36" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="1266" y="782" text-anchor="middle" class="font node-text">augment</text>
+
+    <line x1="1266" y1="796" x2="1266" y2="819" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="1198" y="822" width="136" height="36" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="1266" y="844" text-anchor="middle" class="font node-text">generate</text>
+
+    <line x1="1266" y1="858" x2="1266" y2="879" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-purple)"/>
+
+    <rect x="1198" y="882" width="136" height="36" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+    <text x="1266" y="904" text-anchor="middle" class="font node-text">reflect (RAGAS)</text>
+
+    <!-- Rewrite Loop: reflect -> rewrite_query -> retrieve -->
+    <polyline points="1334,896 1436,896 1436,825" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <rect x="1376" y="786" width="120" height="36" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+    <text x="1436" y="808" text-anchor="middle" class="font node-text">rewrite_query</text>
+
+    <polyline points="1436,786 1436,716 1337,716" fill="none" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+    <rect x="1394" y="739" width="84" height="16" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="1436" y="750" text-anchor="middle" class="font edge-lbl">retry (&lt; 2)</text>
+
+    <!-- Bottom Terminal Nodes: query_failed | cache_answer | low_confidence -->
+    <rect x="832" y="946" width="122" height="36" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="893" y="968" text-anchor="middle" class="font node-text" fill="#991b1b">query_failed</text>
+
+    <!-- Left error rail inside query subgraph -->
+    <line x1="852" y1="660" x2="852" y2="943" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-red)"/>
+    <g transform="translate(852, 798) rotate(-90)">
+      <rect x="-56" y="-9" width="112" height="18" rx="8" fill="#ffffff" stroke="#fecaca"/>
+      <text x="0" y="3.5" text-anchor="middle" class="font err-lbl">unexpected error</text>
+    </g>
+
+    <rect x="1032" y="946" width="136" height="36" rx="8" fill="#fff1f2" stroke="#e11d48" stroke-width="1.4"/>
+    <text x="1100" y="968" text-anchor="middle" class="font node-text">cache_answer</text>
+
+    <polyline points="1042,858 1042,916 1084,916 1084,943" fill="none" stroke="#059669" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+    <polyline points="1198,900 1116,900 1116,943" fill="none" stroke="#059669" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-green)"/>
+    <rect x="1128" y="891" width="54" height="16" rx="8" fill="#ffffff" stroke="#a7f3d0"/>
+    <text x="1155" y="902" text-anchor="middle" class="font edge-lbl">passed</text>
+
+    <rect x="1218" y="946" width="136" height="36" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.4"/>
+    <text x="1286" y="968" text-anchor="middle" class="font node-text">low_confidence</text>
+
+    <line x1="1286" y1="918" x2="1286" y2="943" stroke="#ea580c" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+    <rect x="1250" y="922" width="72" height="15" rx="7" fill="#ffffff" stroke="#fed7aa"/>
+    <text x="1286" y="932.5" text-anchor="middle" class="font edge-lbl">max retry</text>
+
+    <!-- Bottom-right __end__ for query terminal nodes -->
+    <rect x="1454" y="946" width="96" height="36" rx="18" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.4"/>
+    <text x="1502" y="968" text-anchor="middle" class="font node-text" fill="#4c1d95">__end__</text>
+
+    <line x1="1354" y1="964" x2="1451" y2="964" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+    <polyline points="1100,982 1100,996 1502,996 1502,985" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+    <polyline points="893,982 893,996 1100,996" fill="none" stroke="#475569" stroke-width="1.5"/>
+  </g>
+
+  <!-- ==================== BOTTOM LEGEND BAR ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="28" y="1030" width="1544" height="62" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+
+    <line x1="56" y1="1061" x2="94" y2="1061" stroke="#475569" stroke-width="2" marker-end="url(#arr-slate)"/>
+    <text x="104" y="1065" class="font legend-text">Unconditional Edge</text>
+
+    <line x1="254" y1="1061" x2="292" y2="1061" stroke="#2563eb" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <text x="302" y="1065" class="font legend-text">Conditional Route</text>
+
+    <line x1="448" y1="1061" x2="486" y2="1061" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-red)"/>
+    <text x="496" y="1065" class="font legend-text">Guarded Failure Route</text>
+
+    <rect x="668" y="1049" width="24" height="24" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.8"/>
+    <text x="702" y="1065" class="font legend-text">HITL interrupt() / Quality Gate</text>
+
+    <rect x="912" y="1049" width="24" height="24" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+    <text x="946" y="1065" class="font legend-text">Success Terminal Node</text>
+
+    <rect x="1126" y="1049" width="24" height="24" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="1160" y="1065" class="font legend-text">Error Handler Node</text>
+
+    <rect x="1316" y="1050" width="54" height="22" rx="11" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="1343" y="1064.5" text-anchor="middle" class="font pill-text" fill="#4c1d95">__end__</text>
+    <text x="1380" y="1065" class="font legend-text">Graph Start / End Boundary</text>
+  </g>
+</svg>

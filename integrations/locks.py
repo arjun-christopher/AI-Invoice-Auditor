@@ -1,0 +1,31 @@
+"""Per-invoice mutual exclusion. Implemented.
+
+Two requests must never drive the same invoice's graph at once (double
+click on "Approve", dashboard + API, two agent replicas). A Postgres
+session advisory lock works across processes and containers.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import Iterator
+
+from integrations.pool import get_agent_pool
+
+
+class InvoiceBusyError(RuntimeError):
+    pass
+
+
+@contextmanager
+def invoice_lock(invoice_id: str) -> Iterator[None]:
+    with get_agent_pool().connection() as conn:
+        conn.autocommit = True
+        got = conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS ok",
+                           (f"invoice:{invoice_id}",)).fetchone()["ok"]
+        if not got:
+            raise InvoiceBusyError(f"invoice {invoice_id} is being processed by another request")
+        try:
+            yield
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (f"invoice:{invoice_id}",))
+            conn.autocommit = False

@@ -1,0 +1,24 @@
+# Per-Dockerfile ignore file for streamlit_ui/Dockerfile (BuildKit).
+# Ignore everything in the streamlit_ui build context by default.
+*
+
+# Allow only files copied into the streamlit-ui image
+!requirements.txt
+!Dashboard.py
+!.streamlit
+!.streamlit/**
+!lib
+!lib/**
+!pages
+!pages/**
+
+# Exclude Docker build files, secrets, Python bytecode, and caches
+Dockerfile
+Dockerfile.dockerignore
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/

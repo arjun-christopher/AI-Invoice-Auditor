@@ -1,0 +1,19 @@
+# Ensure consistent LF line endings across Linux, Windows, and macOS checkouts
+# (prevents CRLF breaking PostgreSQL initdb shell scripts inside Linux containers).
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.sql text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+Dockerfile text eol=lf
+*.dockerignore text eol=lf
+
+# Binary assets (sample invoices & images) must never be line-ending normalized.
+*.pdf binary
+*.png binary
+*.docx binary

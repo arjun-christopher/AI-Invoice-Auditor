@@ -1,0 +1,153 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	load_for_revalidation(load_for_revalidation)
+	__end__([<p>__end__</p>]):::last
+	__start__ -.-> ingestion\3acompute_checksum;
+	__start__ -.-> load_for_revalidation;
+	__start__ -.-> query\3aprepare_query;
+	ingestion\3a__end__ -.-> __end__;
+	ingestion\3a__end__ -.-> validation\3a__start__;
+	load_for_revalidation -.-> __end__;
+	load_for_revalidation -.-> validation\3a__start__;
+	validation\3a__end__ -.-> __end__;
+	validation\3a__end__ -.-> indexing\3abuild_documents;
+	indexing\3a__end__ --> __end__;
+	query\3a__end__ --> __end__;
+	subgraph ingestion
+	ingestion\3acompute_checksum(compute_checksum)
+	ingestion\3aattach_metadata(attach_metadata)
+	ingestion\3acheck_duplicate(check_duplicate)
+	ingestion\3arecord_duplicate(record_duplicate)
+	ingestion\3aextract_pdf(extract_pdf)
+	ingestion\3aextract_docx(extract_docx)
+	ingestion\3aextract_image(extract_image)
+	ingestion\3adetect_language(detect_language)
+	ingestion\3atranslate(translate)
+	ingestion\3aparse_structured(parse_structured)
+	ingestion\3apersist_ingestion(persist_ingestion)
+	ingestion\3aarchive_file(archive_file)
+	ingestion\3ahandle_failure(handle_failure)
+	ingestion\3a__end__(<p>__end__</p>)
+	ingestion\3aattach_metadata --> ingestion\3acheck_duplicate;
+	ingestion\3acheck_duplicate -.-> ingestion\3aextract_docx;
+	ingestion\3acheck_duplicate -.-> ingestion\3aextract_image;
+	ingestion\3acheck_duplicate -.-> ingestion\3aextract_pdf;
+	ingestion\3acheck_duplicate -.-> ingestion\3ahandle_failure;
+	ingestion\3acheck_duplicate -.-> ingestion\3arecord_duplicate;
+	ingestion\3acompute_checksum -.-> ingestion\3aattach_metadata;
+	ingestion\3acompute_checksum -.-> ingestion\3ahandle_failure;
+	ingestion\3adetect_language -.-> ingestion\3ahandle_failure;
+	ingestion\3adetect_language -.-> ingestion\3aparse_structured;
+	ingestion\3adetect_language -.-> ingestion\3atranslate;
+	ingestion\3aextract_docx -.-> ingestion\3adetect_language;
+	ingestion\3aextract_docx -.-> ingestion\3ahandle_failure;
+	ingestion\3aextract_image -.-> ingestion\3adetect_language;
+	ingestion\3aextract_image -.-> ingestion\3ahandle_failure;
+	ingestion\3aextract_pdf -.-> ingestion\3adetect_language;
+	ingestion\3aextract_pdf -.-> ingestion\3ahandle_failure;
+	ingestion\3aparse_structured -.-> ingestion\3ahandle_failure;
+	ingestion\3aparse_structured -.-> ingestion\3apersist_ingestion;
+	ingestion\3apersist_ingestion -.-> ingestion\3aarchive_file;
+	ingestion\3apersist_ingestion -.-> ingestion\3ahandle_failure;
+	ingestion\3apersist_ingestion -.-> ingestion\3arecord_duplicate;
+	ingestion\3atranslate -.-> ingestion\3ahandle_failure;
+	ingestion\3atranslate -.-> ingestion\3aparse_structured;
+	ingestion\3aarchive_file --> ingestion\3a__end__;
+	ingestion\3ahandle_failure --> ingestion\3a__end__;
+	ingestion\3arecord_duplicate --> ingestion\3a__end__;
+	end
+	subgraph validation
+	validation\3a__start__(<p>__start__</p>)
+	validation\3aprepare_validation(prepare_validation)
+	validation\3adata_validation(data_validation)
+	validation\3abusiness_validation(business_validation)
+	validation\3agenerate_report(generate_report)
+	validation\3ahuman_decision(human_decision)
+	validation\3arecord_feedback(record_feedback)
+	validation\3afinalize(finalize)
+	validation\3avalidation_failed(validation_failed)
+	validation\3a__end__(<p>__end__</p>)
+	validation\3a__start__ --> validation\3aprepare_validation;
+	validation\3abusiness_validation -.-> validation\3agenerate_report;
+	validation\3abusiness_validation -.-> validation\3avalidation_failed;
+	validation\3adata_validation -.-> validation\3abusiness_validation;
+	validation\3adata_validation -.-> validation\3avalidation_failed;
+	validation\3agenerate_report -.-> validation\3ahuman_decision;
+	validation\3agenerate_report -.-> validation\3avalidation_failed;
+	validation\3ahuman_decision -.-> validation\3afinalize;
+	validation\3ahuman_decision -.-> validation\3arecord_feedback;
+	validation\3aprepare_validation -.-> validation\3adata_validation;
+	validation\3aprepare_validation -.-> validation\3avalidation_failed;
+	validation\3arecord_feedback -.-> validation\3aprepare_validation;
+	validation\3arecord_feedback -.-> validation\3avalidation_failed;
+	validation\3afinalize --> validation\3a__end__;
+	validation\3avalidation_failed --> validation\3a__end__;
+	end
+	subgraph indexing
+	indexing\3abuild_documents(build_documents)
+	indexing\3achunk_and_embed(chunk_and_embed)
+	indexing\3aupsert_vectors(upsert_vectors)
+	indexing\3amark_indexed(mark_indexed)
+	indexing\3aindex_failed(index_failed)
+	indexing\3a__end__(<p>__end__</p>)
+	indexing\3abuild_documents -.-> indexing\3achunk_and_embed;
+	indexing\3abuild_documents -.-> indexing\3aindex_failed;
+	indexing\3achunk_and_embed -.-> indexing\3aindex_failed;
+	indexing\3achunk_and_embed -.-> indexing\3aupsert_vectors;
+	indexing\3aupsert_vectors -.-> indexing\3aindex_failed;
+	indexing\3aupsert_vectors -.-> indexing\3amark_indexed;
+	indexing\3aindex_failed --> indexing\3a__end__;
+	indexing\3amark_indexed --> indexing\3a__end__;
+	end
+	subgraph query
+	query\3aprepare_query(prepare_query)
+	query\3acheck_cache(check_cache)
+	query\3aroute_query(route_query)
+	query\3agenerate_sql(generate_sql)
+	query\3aexecute_sql(execute_sql)
+	query\3aanswer_from_sql(answer_from_sql)
+	query\3aretrieve(retrieve)
+	query\3aaugment(augment)
+	query\3agenerate(generate)
+	query\3areflect(reflect)
+	query\3arewrite_query(rewrite_query)
+	query\3acache_answer(cache_answer)
+	query\3alow_confidence(low_confidence)
+	query\3aquery_failed(query_failed)
+	query\3a__end__(<p>__end__</p>)
+	query\3aanswer_from_sql -.-> query\3acache_answer;
+	query\3aanswer_from_sql -.-> query\3aquery_failed;
+	query\3aaugment -.-> query\3agenerate;
+	query\3aaugment -.-> query\3aquery_failed;
+	query\3acheck_cache -.-> query\3a__end__;
+	query\3acheck_cache -.-> query\3aroute_query;
+	query\3aexecute_sql -.-> query\3aanswer_from_sql;
+	query\3aexecute_sql -.-> query\3aretrieve;
+	query\3agenerate -.-> query\3aquery_failed;
+	query\3agenerate -.-> query\3areflect;
+	query\3agenerate_sql -.-> query\3aexecute_sql;
+	query\3agenerate_sql -.-> query\3aretrieve;
+	query\3aprepare_query -.-> query\3a__end__;
+	query\3aprepare_query -.-> query\3acheck_cache;
+	query\3aprepare_query -.-> query\3aquery_failed;
+	query\3areflect -.-> query\3acache_answer;
+	query\3areflect -.-> query\3alow_confidence;
+	query\3areflect -.-> query\3arewrite_query;
+	query\3aretrieve -.-> query\3aaugment;
+	query\3aretrieve -.-> query\3aquery_failed;
+	query\3arewrite_query --> query\3aretrieve;
+	query\3aroute_query -.-> query\3agenerate_sql;
+	query\3aroute_query -.-> query\3aretrieve;
+	query\3acache_answer --> query\3a__end__;
+	query\3alow_confidence --> query\3a__end__;
+	query\3aquery_failed --> query\3a__end__;
+	end
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+

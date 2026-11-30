@@ -1,0 +1,73 @@
+# Pipeline settings that are NOT business rules (business rules live in
+# rules.yaml, which is the file provided with the capstone and is used as-is).
+# Both files are validated at agent startup; a typo stops the agent with a
+# clear error.
+
+# Human-in-the-loop: how many times a reviewer may send an invoice back
+# with "manual review". The next manual review after this is auto-rejected.
+review:
+  max_review_cycles: 3
+
+# Actions for checks that rules.yaml does not name explicitly.
+# Allowed actions: reject | manual_review | flag | info
+#   reject / manual_review / flag  -> count as discrepancies (block auto-approval)
+#   info                           -> shown in the report only
+check_actions:
+  po_missing: manual_review          # no PO number found, ERP comparison impossible
+  po_not_found: reject               # PO number not in ERP
+  vendor_mismatch: reject            # invoice vendor_id differs from the PO's vendor
+  vendor_not_found: reject
+  vendor_name_mismatch: flag         # name on invoice looks different from vendor master
+  item_not_on_po: manual_review
+  sku_not_found: manual_review
+  po_line_not_invoiced: info         # partial invoices are normal
+  invalid_data_type: flag            # value could not be read as date / number
+  low_ocr_confidence: flag
+  no_line_items: manual_review
+  invalid_dates: flag                # due date before invoice date, invoice date in the future
+  tax_missing: flag                  # no tax on the invoice although the SKUs carry GST
+
+# Absolute rounding tolerance for internal arithmetic
+# (qty x unit_price = total, sum(lines) = subtotal, subtotal + tax = total).
+arithmetic_abs_tolerance: 0.05
+
+ocr:
+  min_confidence: 60          # mean Tesseract word confidence (0-100)
+
+language:
+  english_min_confidence: 0.90   # below this, translate even if detected as English
+
+vendor_name_min_similarity: 0.60  # 0..1, difflib ratio vs ERP vendor master
+
+# Hybrid LLM semantic review layer for Data Validation & Business Validation.
+# Runs alongside deterministic rules.yaml / mock-erp checks via LiteLLM Router.
+# Hard rejections stay strictly deterministic; LLM findings are capped & fail-safe.
+validation_llm:
+  enabled: true
+  max_findings: 5
+  max_text_chars: 6000
+  default_action: flag
+  allowed_actions:
+    - info
+    - flag
+    - manual_review
+
+rag:
+  chunk_size: 800
+  chunk_overlap: 120
+  top_k: 12
+  rerank_top_n: 5
+  hybrid_search: true
+  min_dense_score: 0.20
+  min_rerank_score: 0.15
+  hybrid_sql_context: true
+  max_context_chunks_per_invoice: 3
+  cache_ttl_seconds: 86400
+  max_question_chars: 1000
+  sql_max_rows: 200
+  reflection:
+    enabled: true
+    faithfulness_min: 0.70
+    answer_relevancy_min: 0.70
+    context_relevance_min: 0.50
+    max_attempts: 2           # total generation attempts including the first

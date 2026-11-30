@@ -1,0 +1,18 @@
+# Per-Dockerfile ignore file for mock_erp/Dockerfile (BuildKit).
+# Ignore everything in the mock_erp build context by default.
+*
+
+# Allow only files copied into the mock-erp image
+!requirements.txt
+!*.py
+
+# Exclude Docker build files, secrets, Python bytecode, and caches
+Dockerfile
+Dockerfile.dockerignore
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/

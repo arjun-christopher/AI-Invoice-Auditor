@@ -1,0 +1,244 @@
+# AI Invoice Auditor: full stack.
+#   COMPOSE_BAKE=true docker compose up --build -d
+#
+# Rules this file follows (spec section 8.4):
+#   * No secret values here. ${VAR:?} reads them from .env at runtime and
+#     stops `compose up` with a clear message if one is missing.
+#   * Every service gets ONLY the variables it needs (least privilege).
+#   * Services talk by service name on one user-defined bridge network.
+#   * depends_on uses `condition: service_healthy`, never plain ordering.
+
+name: invoice-auditor
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+networks:
+  audit-net:
+    name: audit-net
+    driver: bridge
+
+volumes:
+  pgdata:        # system of record: checkpoints, ERP data, audit trail
+  qdrant_data:   # derived RAG index (rebuildable from Postgres)
+  # Redis has NO volume on purpose: it is an ephemeral cache.
+
+services:
+  # ---------------------------------------------------------------- postgres
+  postgres:
+    container_name: postgres
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:?set POSTGRES_SUPERUSER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
+      # consumed by deploy/postgres/initdb/00_roles.sh to create least-privilege roles
+      AGENT_DB_USER: ${AGENT_DB_USER:?}
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?}
+      ERP_DB_USER: ${ERP_DB_USER:?}
+      ERP_DB_PASSWORD: ${ERP_DB_PASSWORD:?}
+      READER_DB_USER: ${READER_DB_USER:?}
+      READER_DB_PASSWORD: ${READER_DB_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs ONLY when pgdata is empty (first start / after `down -v`).
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+      - ./data/ERP_mockdata:/erp_data:ro          # the provided ERP JSON files, loaded by 15_erp_seed.sh
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # -h 127.0.0.1 forces TCP: during init Postgres listens on the unix
+      # socket only, so this stays unhealthy until init scripts are done.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ------------------------------------------------------------------ qdrant
+  qdrant:
+    container_name: qdrant
+    image: qdrant/qdrant:v1.17.1
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    ports:
+      - "6333:6333"
+    healthcheck:
+      # The qdrant image ships without curl/wget, so we speak HTTP over
+      # bash's /dev/tcp and require a 200 from /readyz.
+      test:
+        - "CMD-SHELL"
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 &&
+          printf "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 &&
+          head -n 1 <&3 | grep -q "200"'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ------------------------------------------------------------------- redis
+  redis:
+    container_name: redis
+    image: redis:7
+    restart: unless-stopped
+    # Pure cache: no RDB snapshots, no AOF, bounded memory with LRU eviction.
+    command: ["redis-server", "--save", "", "--appendonly", "no",
+              "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- mock-erp
+  mock-erp:
+    container_name: mock-erp
+    build:
+      context: ./mock_erp
+      dockerfile: Dockerfile
+    image: mock-erp:v2.0.2
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      ERP_DB_USER: ${ERP_DB_USER:?}
+      ERP_DB_PASSWORD: ${ERP_DB_PASSWORD:?}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8001:8000"   # host 8001 -> container 8000. Inside the network use mock-erp:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ------------------------------------------------------------------- agent
+  agent:
+    container_name: agent
+    build:
+      context: .
+      dockerfile: agents/Dockerfile
+      args:
+        TESS_LANGS: ${TESS_LANGS:-eng spa deu fra}
+        APP_UID: ${APP_UID:-10001}
+    image: agent:v2.1.0
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      AGENT_DB_USER: ${AGENT_DB_USER:?}
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?}
+      READER_DB_USER: ${READER_DB_USER:?}
+      READER_DB_PASSWORD: ${READER_DB_PASSWORD:?}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-invoices}
+      REDIS_URL: redis://redis:6379/0
+      ERP_BASE_URL: http://mock-erp:8000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION_NAME: ${AWS_REGION_NAME:?}
+      LLM_REASONING_MODEL: ${LLM_REASONING_MODEL:?}
+      LLM_TRANSLATION_MODEL: ${LLM_TRANSLATION_MODEL:?}
+      LLM_RAG_MODEL: ${LLM_RAG_MODEL:?}
+      LLM_FAST_MODEL: ${LLM_FAST_MODEL:?}
+      LLM_CHAT_FALLBACKS: ${LLM_CHAT_FALLBACKS:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:?}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      EMBEDDING_EVAL_MODEL: ${EMBEDDING_EVAL_MODEL:-}
+      RERANK_MODEL: ${RERANK_MODEL:-}
+      LLM_ROUTING_STRATEGY: ${LLM_ROUTING_STRATEGY:-latency-based-routing}
+      LLM_ALLOWED_FAILS: ${LLM_ALLOWED_FAILS:-2}
+      LLM_COOLDOWN_SECONDS: ${LLM_COOLDOWN_SECONDS:-60}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-3}
+      MAX_CONCURRENT_INVOICES: ${MAX_CONCURRENT_INVOICES:-2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      STREAMLIT_URL: http://streamlit-ui:8501
+      LOG_COLLECTOR_ENABLED: ${LOG_COLLECTOR_ENABLED:-true}
+      LOG_METRICS_INTERVAL_SECONDS: ${LOG_METRICS_INTERVAL_SECONDS:-60}
+    group_add:
+      - "${DOCKER_GID:-988}"
+    volumes:
+      # Dev convenience (spec 8.4). Production would use object storage.
+      - ./data:/data
+      - ./outputs/reports:/outputs/reports
+      - ./logs:/logs
+      - ./config:/app/config:ro
+      - ./prompts:/app/prompts:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-erp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ------------------------------------------------------------ streamlit-ui
+  streamlit-ui:
+    container_name: streamlit-ui
+    build:
+      context: ./streamlit_ui
+      dockerfile: Dockerfile
+    image: streamlit-ui:v2.0.2
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      READER_DB_USER: ${READER_DB_USER:?}
+      READER_DB_PASSWORD: ${READER_DB_PASSWORD:?}
+      AGENT_URL: http://agent:8000
+      ERP_URL: http://mock-erp:8000
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-erp:
+        condition: service_healthy
+      agent:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [audit-net]
+    logging: *default-logging

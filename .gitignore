@@ -1,0 +1,68 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python bytecode and build files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing, coverage, and linter caches
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.deepeval/
+
+# Runtime invoice data (keep folder placeholders and ERP mock data)
+data/incoming/*
+!data/incoming/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/failed/*
+!data/failed/.gitkeep
+data/metadata/*
+!data/metadata/.gitkeep
+
+# Generated reports and runtime logs (keep folder placeholders)
+outputs/reports/*
+!outputs/reports/.gitkeep
+logs/*
+!logs/system/
+!logs/docker/
+!logs/agent/
+!logs/mock-erp/
+!logs/streamlit/
+!logs/redis/
+!logs/postgres/
+!logs/qdrant/
+logs/*/*
+!logs/*/.gitkeep
+logs/.collector.pid
+*.log
+
+# Local Docker overrides
+compose.override.yaml
+docker-compose.override.yml
+
+# Local reference Word document (untracked)
+docs/reference/AI_Invoice_Auditor_Containerized_Capstone_final-FA3-R.docx
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
