@@ -181,6 +181,7 @@ cmd_env() {
   else
     log "Generating ephemeral CI .env from .env.example (zero real credentials)..."
     "$PYTHON_BIN" - <<'PY'
+import os
 from pathlib import Path
 
 src = Path(".env.example").read_text(encoding="utf-8")
@@ -213,6 +214,7 @@ overrides = {
     "METRICS_ENABLED": "true",
     "GRAFANA_ADMIN_USER": "admin",
     "GRAFANA_ADMIN_PASSWORD": "ci_grafana_pass_change_me",
+    "APP_UID": str(os.getuid() if os.getuid() != 0 else 10001),
     "DOCKER_GID": "0",
 }
 out_lines = []
@@ -485,6 +487,9 @@ cmd_security() {
   if [[ "$rc" -ne 0 ]]; then
     status_label="FAILED (exit=${rc})"
   fi
+  if [[ "${CI:-false}" == "true" ]]; then
+    rm -rf "${TRIVY_CACHE_DIR:-/tmp/trivy_cache}" /tmp/trivy-* 2>/dev/null || true
+  fi
   emit_stage_summary "security" \
     "# Stage 2b Summary — SAST, Supply-Chain & Red-Team Security" \
     "- **Status:** ${status_label}" \
@@ -746,6 +751,13 @@ cmd_smoke() {
   SMOKE_LOG_DIR="$CI_OUT/stack_logs"
   mkdir -p "$SMOKE_LOG_DIR"
 
+  if [[ "${CI:-false}" == "true" ]]; then
+    # Isolate CI Compose volumes/network from any local developer stack on a self-hosted runner
+    export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-ci-invoice-auditor}"
+    chmod -R a+rwX outputs/reports outputs/ci data/incoming data/processed data/failed data/metadata 2>/dev/null || true
+    docker rm -f postgres qdrant redis mock-erp agent streamlit-ui prometheus grafana >/dev/null 2>&1 || true
+  fi
+
   cleanup_stack() {
     local rc=$?
     local target_log_dir="${SMOKE_LOG_DIR:-$CI_OUT/stack_logs}"
@@ -908,6 +920,11 @@ cmd_dast_zap() {
   cmd_env
   local zap_dir="$ROOT_DIR/$CI_OUT/zap"
   mkdir -p "$zap_dir"
+
+  if [[ "${CI:-false}" == "true" ]]; then
+    export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-ci-invoice-auditor}"
+    docker rm -f postgres mock-erp >/dev/null 2>&1 || true
+  fi
 
   cleanup_zap() {
     log "Stopping temporary DAST stack (postgres, mock-erp)..."

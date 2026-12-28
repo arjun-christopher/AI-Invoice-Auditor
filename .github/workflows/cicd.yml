@@ -100,7 +100,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" \
             ruff==0.17.8 black==26.12.0 mypy==2.5.0 types-requests types-PyYAML \
             pyyaml==6.0.3 pydantic==2.14.3 pydantic-settings==2.16.3
 
@@ -116,6 +116,10 @@ jobs:
           if-no-files-found: ignore
           path: |
             outputs/ci/summary-lint.md
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 2A — Offline Unit, AI Evaluation, Observability & >=60% Coverage
@@ -140,7 +144,8 @@ jobs:
         run: |
           if ! command -v tesseract >/dev/null 2>&1 || ! command -v pdftoppm >/dev/null 2>&1; then
             if sudo -n true 2>/dev/null; then
-              sudo apt-get update -qq
+              # Ignore broken unrelated third-party APT sources on self-hosted hosts
+              sudo apt-get update -qq || true
               sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils libmagic1 >/dev/null || \
                 sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils libmagic1t64 >/dev/null
             else
@@ -151,7 +156,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt streamlit==1.67.0
 
       - name: Run Stage 2A unit, AI evaluation & coverage suites
@@ -169,6 +174,10 @@ jobs:
             outputs/ci/junit-unit.xml
             outputs/ci/coverage.xml
             tests/unit/*.log
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 2B — SAST (Semgrep Custom + OWASP), Trivy IaC/Secret/CVE & Red-Team / RAI
@@ -208,11 +217,11 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt
           SAST_SPECS="$("${CI_VENV}/bin/python" -c 'from scripts.run_tests import parse_isolated_sast_specs; print(" ".join(parse_isolated_sast_specs()))')"
           uv venv --clear --python "${PYTHON_VERSION}" "$HOME/.cache/invoice-auditor/semgrep-venv"
-          uv pip install --python "$HOME/.cache/invoice-auditor/semgrep-venv/bin/python" $SAST_SPECS
+          uv pip install --no-compile --python "$HOME/.cache/invoice-auditor/semgrep-venv/bin/python" $SAST_SPECS
 
       - name: Run Stage 2B SAST, Trivy & Red-Team security gates
         env:
@@ -249,6 +258,10 @@ jobs:
             outputs/ci/junit-security.xml
             tests/security/*.log
 
+      - name: Clean up ephemeral job venv & Trivy caches
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" /tmp/trivy-cache /tmp/trivy-* 2>/dev/null || true
+
   # ----------------------------------------------------------------------------
   # Stage 2C — Locust Load Plan & Offline Headless SLA Burst
   # ----------------------------------------------------------------------------
@@ -273,7 +286,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt
 
       - name: Run Stage 2C Locust load & SLA check
@@ -290,6 +303,10 @@ jobs:
             outputs/ci/summary-load.md
             outputs/ci/junit-load.xml
             tests/unit/test_locust_load_plan.log
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 3A — Container Build, Spec Check 5, Image Trivy & CycloneDX SBOM
@@ -321,7 +338,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build, verify Spec Check 5, scan images & export SBOMs
         run: |
@@ -340,6 +357,10 @@ jobs:
             outputs/ci/summary-build-images.md
             outputs/ci/sbom/
             outputs/ci/trivy-image-*.sarif
+
+      - name: Clean up ephemeral job venv & Trivy caches
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" /tmp/trivy-cache /tmp/trivy-* 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 3B — Container Image Trivy Vulnerability Report & SARIF Summary
@@ -404,6 +425,10 @@ jobs:
             outputs/ci/summary-trivy-scan.md
             outputs/ci/trivy-image-*.sarif
 
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
+
   # ----------------------------------------------------------------------------
   # Stage 4 — Live 8-Container Stack Smoke, Spec Checks 1/3/4/6 & Locust Burst
   # ----------------------------------------------------------------------------
@@ -438,7 +463,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build images & run live 8-container stack smoke
         run: |
@@ -460,6 +485,10 @@ jobs:
             outputs/ci/stack_logs/
             tests/integration/*.log
             tests/security/*.log
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 5A — Continuous Delivery: Publish & Verify Immutable Images on GHCR
@@ -491,7 +520,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build, publish & verify images on GitHub Container Registry (GHCR)
         env:
@@ -529,6 +558,10 @@ jobs:
             outputs/ci/summary-publish.md
             outputs/ci/sbom/
 
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
+
   # ----------------------------------------------------------------------------
   # Stage 5B — OWASP ZAP OpenAPI DAST Scan (Soft-Fail with Alert Summary)
   # ----------------------------------------------------------------------------
@@ -557,7 +590,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Run OWASP ZAP OpenAPI DAST scan
         run: |
@@ -575,6 +608,10 @@ jobs:
           path: |
             outputs/ci/summary-dast-zap.md
             outputs/ci/zap/
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 5C — Basic Kubernetes Cluster (KUBECONFIG / k3d / Minikube) Helm Deploy
@@ -618,7 +655,7 @@ jobs:
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
           uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
+          uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
           if ! command -v kubectl >/dev/null 2>&1; then
             curl -sfL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o "$HOME/.local/bin/kubectl"
             chmod +x "$HOME/.local/bin/kubectl"
@@ -656,6 +693,10 @@ jobs:
           if-no-files-found: ignore
           path: |
             outputs/ci/summary-deploy-minikube.md
+
+      - name: Clean up ephemeral job venv
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 5D — Opt-In Staging Deploy (auto on main when DEPLOY_HOST is set)
