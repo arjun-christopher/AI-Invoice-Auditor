@@ -3,8 +3,10 @@
 # ==============================================================================
 # Thin declarative wrapper over the shared `scripts/ci.sh` entrypoint.
 # Configured for `runs-on: self-hosted` (switch to `ubuntu-24.04` for
-# GitHub-hosted cloud runners). Installs CLIs into `$HOME/.local/bin` (zero
-# sudo required) and isolates Python deps per job in `$RUNNER_TEMP`.
+# GitHub-hosted cloud runners). Uses `astral-sh/setup-uv` for distro-agnostic
+# portable Python 3.11.13 (works on Ubuntu 22.04/24.04/26.04+), installs CLIs
+# into `$HOME/.local/bin` (zero sudo required), and isolates Python deps per
+# job in `$RUNNER_TEMP`.
 #
 # Fast DAG execution via `needs:`:
 #   Stage 1: lint-and-config (Ruff, Black --diff, Mypy, Compose/YAML/JSON, Helm lint/template)
@@ -46,7 +48,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.11.13"
-  UV_VERSION: "0.6.14"
+  UV_VERSION: "0.8.0"
   DOCKER_BUILDKIT: "1"
   COMPOSE_BAKE: "false"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -78,12 +80,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
-      - name: Prepare isolated job venv, pinned uv, Helm & quality tools
+      - name: Prepare isolated job venv, Helm & quality tools
         run: |
           mkdir -p "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -94,10 +98,9 @@ jobs:
             rm -rf /tmp/linux-amd64
           fi
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
-          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --python "${CI_VENV}/bin/python" \
             ruff==0.17.8 black==26.12.0 mypy==2.5.0 types-requests types-PyYAML \
             pyyaml==6.0.3 pydantic==2.14.3 pydantic-settings==2.16.3
 
@@ -126,10 +129,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Ensure OS OCR deps & install isolated Python test packages
         run: |
@@ -144,10 +149,9 @@ jobs:
             fi
           fi
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
-          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt streamlit==1.67.0
 
       - name: Run Stage 2A unit, AI evaluation & coverage suites
@@ -181,10 +185,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated job venv, Helm, Trivy & isolated Semgrep
         run: |
@@ -200,14 +206,13 @@ jobs:
             curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/.local/bin" "${TRIVY_VERSION}"
           fi
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
-          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt
           SAST_SPECS="$("${CI_VENV}/bin/python" -c 'from scripts.run_tests import parse_isolated_sast_specs; print(" ".join(parse_isolated_sast_specs()))')"
-          "${CI_VENV}/bin/uv" venv --clear "$HOME/.cache/invoice-auditor/semgrep-venv"
-          "${CI_VENV}/bin/uv" pip install --python "$HOME/.cache/invoice-auditor/semgrep-venv/bin/python" $SAST_SPECS
+          uv venv --clear --python "${PYTHON_VERSION}" "$HOME/.cache/invoice-auditor/semgrep-venv"
+          uv pip install --python "$HOME/.cache/invoice-auditor/semgrep-venv/bin/python" $SAST_SPECS
 
       - name: Run Stage 2B SAST, Trivy & Red-Team security gates
         env:
@@ -256,18 +261,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated job venv & load test packages
         run: |
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
-          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+          uv pip install --python "${CI_VENV}/bin/python" \
             -r core_agents/requirements.txt -r tests/requirements.txt
 
       - name: Run Stage 2C Locust load & SLA check
@@ -297,10 +303,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated PyYAML & Trivy CLI
         run: |
@@ -311,9 +319,9 @@ jobs:
             curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/.local/bin" "${TRIVY_VERSION}"
           fi
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build, verify Spec Check 5, scan images & export SBOMs
         run: |
@@ -348,10 +356,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Download Stage 3A Trivy SARIF artifacts
         uses: actions/download-artifact@v4
@@ -360,7 +370,11 @@ jobs:
           path: outputs/ci
 
       - name: Summarize container image Trivy SARIF findings
-        run: bash scripts/ci.sh trivy-scan
+        run: |
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
+          export PATH="${CI_VENV}/bin:$PATH"
+          bash scripts/ci.sh trivy-scan
 
       - name: Stage image SARIF files for GitHub Code Scanning
         if: always()
@@ -412,17 +426,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated PyYAML
         run: |
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build images & run live 8-container stack smoke
         run: |
@@ -463,17 +479,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated PyYAML
         run: |
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build, publish & verify images on GitHub Container Registry (GHCR)
         env:
@@ -527,17 +545,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated PyYAML
         run: |
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Run OWASP ZAP OpenAPI DAST scan
         run: |
@@ -580,10 +600,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+      - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
+        uses: astral-sh/setup-uv@v7
         with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
 
       - name: Prepare isolated PyYAML & pinned kubectl, Helm, k3d
         env:
@@ -594,9 +616,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
-          python3 -m venv "$CI_VENV"
+          uv venv --python "${PYTHON_VERSION}" "$CI_VENV"
           echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
-          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          uv pip install --python "${CI_VENV}/bin/python" pyyaml==6.0.3
           if ! command -v kubectl >/dev/null 2>&1; then
             curl -sfL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o "$HOME/.local/bin/kubectl"
             chmod +x "$HOME/.local/bin/kubectl"
