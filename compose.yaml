@@ -115,6 +115,8 @@ services:
     build:
       context: ./mock_erp
       dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.source: https://github.com/${GITHUB_REPOSITORY:-arjun-christopher/AI-Invoice-Auditor}
     image: mock-erp:v2.0.2
     restart: unless-stopped
     environment:
@@ -148,6 +150,8 @@ services:
       args:
         TESS_LANGS: ${TESS_LANGS:-eng spa deu fra ita nld}
         APP_UID: ${APP_UID:-10001}
+      labels:
+        org.opencontainers.image.source: https://github.com/${GITHUB_REPOSITORY:-arjun-christopher/AI-Invoice-Auditor}
     image: agent:v2.3.1
     restart: unless-stopped
     environment:
@@ -312,6 +316,8 @@ services:
     build:
       context: ./streamlit_ui
       dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.source: https://github.com/${GITHUB_REPOSITORY:-arjun-christopher/AI-Invoice-Auditor}
     image: streamlit-ui:v2.0.2
     restart: unless-stopped
     environment:

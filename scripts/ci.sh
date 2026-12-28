@@ -488,7 +488,7 @@ cmd_security() {
     status_label="FAILED (exit=${rc})"
   fi
   if [[ "${CI:-false}" == "true" ]]; then
-    rm -rf "${TRIVY_CACHE_DIR:-/tmp/trivy_cache}" /tmp/trivy-* 2>/dev/null || true
+    rm -rf "${TRIVY_CACHE_DIR:-/tmp/trivy_cache}" 2>/dev/null || true
   fi
   emit_stage_summary "security" \
     "# Stage 2b Summary — SAST, Supply-Chain & Red-Team Security" \
@@ -613,7 +613,7 @@ cmd_build_images() {
     fi
   done
   if [[ "${CI:-false}" == "true" && "$skip_trivy" != "true" ]]; then
-    rm -rf "${TRIVY_CACHE_DIR:-/tmp/trivy_cache}" /tmp/trivy-* 2>/dev/null || true
+    rm -rf "${TRIVY_CACHE_DIR:-/tmp/trivy_cache}" 2>/dev/null || true
   fi
   emit_stage_summary "build-images" \
     "# Stage 3a Summary — Container Image Build & Spec Check 5" \
@@ -890,7 +890,20 @@ cmd_publish() {
       local target="${registry_prefix}/${svc_name}:${tag}"
       log "Tagging & pushing ${local_img} -> ${target}"
       docker tag "$local_img" "$target"
-      docker push "$target"
+      local pushed=0
+      for attempt in 1 2 3; do
+        if docker push "$target"; then
+          pushed=1
+          break
+        fi
+        log "docker push attempt ${attempt}/3 failed for ${target}; retrying in 5s..."
+        sleep 5
+      done
+      if [[ "$pushed" -ne 1 ]]; then
+        echo "ERROR: docker push denied/failed for ${target} after 3 attempts." >&2
+        echo "HINT: On GHCR, verify (1) existing package under Profile -> Packages -> Package settings -> Manage Actions access grants Write to this repo, (2) private repo Packages storage quota, or (3) set a GHCR_TOKEN secret (PAT with write:packages)." >&2
+        exit 1
+      fi
       log "Verifying pushed manifest via docker manifest inspect ${target}..."
       docker manifest inspect "$target" >/dev/null
       published_rows+=("- \`${target}\` (pushed & manifest verified)")
@@ -1224,6 +1237,12 @@ cmd_deploy_minikube() {
         "${registry_prefix}/mock-erp:${image_tag}" \
         "${registry_prefix}/streamlit-ui:${image_tag}" \
         -c "$_K3D_CLUSTER_NAME"
+      if [[ "${CI:-false}" == "true" ]]; then
+        docker rmi \
+          "${registry_prefix}/agent:${image_tag}" \
+          "${registry_prefix}/mock-erp:${image_tag}" \
+          "${registry_prefix}/streamlit-ui:${image_tag}" >/dev/null 2>&1 || true
+      fi
       deploy_args+=(--image-prefix "$registry_prefix" --image-tag "$image_tag")
       image_source="${registry_prefix}/*:${image_tag}"
       used_registry="true"

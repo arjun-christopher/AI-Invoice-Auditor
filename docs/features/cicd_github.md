@@ -60,9 +60,9 @@ flowchart LR
 
 1. **Lint, Format, Types & Helm Validation (`lint-and-config`):** Hardcodes all tool flags directly in `scripts/ci.sh` and `tests/unit/test_code_quality_and_typing.py` (keeping the repo root free of a `pyproject.toml`): repo-wide Ruff fatal/security checks across all 11 source targets (`--line-length 120 --target-version py311` + inline `--config` FastAPI/Pydantic immutable-call rules), **full default `ruff check` + `black --check --diff --line-length 120 --target-version py311`** across all 23 strict source & QA modules, **`mypy --python-version 3.11 --ignore-missing-imports --follow-imports=silent`** across all 18 strict core, gateway, MCP/A2A, LLM, config, and workflow modules, `docker compose config --quiet`, YAML/JSON schema checks, `helm lint ./helm`, `helm template invoice-auditor ./helm`, and `bash -n` on shell scripts.
 2. **Unit Tests, OS OCR Deps & Coverage (`unit-and-ai-eval`):** Installs `tesseract-ocr`, `poppler-utils`, and `libmagic1`, runs the full unit/AI-eval/observability suite with `tests/.coveragerc` and `--cov-fail-under=60`, exports JUnit XML + Cobertura XML artifacts, and renders pass/fail/coverage metrics directly in the GitHub Actions Step Summary.
-3. **Layered SAST & Supply-Chain Security (`sast-and-supply-chain`):** Runs blocking custom Semgrep rules (`tests/security/semgrep_rules.yaml`), optional advisory Semgrep OWASP/Python/FastAPI/Secrets rulesets (`p/python`, `p/owasp-top-ten`, `p/secrets`, `p/fastapi` when `SEMGREP_APP_TOKEN` secret is set), blocking Trivy IaC (`trivy config` across Dockerfiles, `compose.yaml`, and `helm/`), Trivy secret & CRITICAL CVE scans, Red-Team / RAI Guardrails tests, Helm static tests, and uploads each SARIF report individually to GitHub Security → Code Scanning via `github/codeql-action/upload-sarif@v3` under its own unique category (`semgrep-sast`, `trivy-iac`, `trivy-secrets`, `trivy-vulns`; `continue-on-error: true` when Code Scanning is not enabled).
-4. **Isolated `DOCKER_CONFIG` & Trivy Image SARIF Summary (`build-and-verify-images` -> `trivy-scan`):** Isolates Docker credentials per job (`/tmp/docker-config`), builds all 3 images via BuildKit (`DOCKER_BUILDKIT=1`), enforces Spec Check 5 (`USER app`, `<1500 MB`, 0 secrets in `docker history`), exports CycloneDX SBOMs, hands off image SARIF reports to `trivy-scan` via `actions/download-artifact@v4`, prints exact `CRITICAL`/`HIGH`/`MEDIUM`/`LOW` counts to stdout and `$GITHUB_STEP_SUMMARY`, and uploads each image SARIF individually to GitHub Code Scanning under its own unique category (`trivy-image-agent`, `trivy-image-mock-erp`, `trivy-image-streamlit-ui`).
-5. **Verified Registry Promotion (`publish-images`):** Authenticates to **GitHub Container Registry (`ghcr.io`)** via `secrets.GITHUB_TOKEN` (`permissions: packages: write`), publishes immutable `sha-<7>`, full `<sha>`, `main`/`latest`, and `v*.*.*` tags under `ghcr.io/<owner>/<repo>/{agent,mock-erp,streamlit-ui}`, verifies every pushed image manifest with `docker manifest inspect`, and archives CycloneDX SBOM artifacts.
+3. **Layered SAST & Supply-Chain Security (`sast-and-supply-chain`):** Runs blocking custom Semgrep rules (`tests/security/semgrep_rules.yaml`), optional advisory Semgrep OWASP/Python/FastAPI/Secrets rulesets (`p/python`, `p/owasp-top-ten`, `p/secrets`, `p/fastapi` when `SEMGREP_APP_TOKEN` secret is set), blocking Trivy IaC (`trivy config` across Dockerfiles, `compose.yaml`, and `helm/`), Trivy secret & CRITICAL CVE scans, Red-Team / RAI Guardrails tests, Helm static tests, archives all SARIF reports as downloadable job artifacts, and (when repository variable `ENABLE_CODE_SCANNING=true` is set) uploads each SARIF report individually to GitHub Security → Code Scanning via `github/codeql-action/upload-sarif@v4` under its own unique category (`semgrep-sast`, `trivy-iac`, `trivy-secrets`, `trivy-vulns`).
+4. **Isolated `DOCKER_CONFIG` & Trivy Image SARIF Summary (`build-and-verify-images` -> `trivy-scan`):** Isolates Docker credentials per job (`/tmp/docker-config`), builds all 3 images via BuildKit (`DOCKER_BUILDKIT=1`), enforces Spec Check 5 (`USER app`, `<1500 MB`, 0 secrets in `docker history`), exports CycloneDX SBOMs, hands off image SARIF reports to `trivy-scan` via `actions/download-artifact@v7`, prints exact `CRITICAL`/`HIGH`/`MEDIUM`/`LOW` counts to stdout and `$GITHUB_STEP_SUMMARY`, archives all SARIF files in job artifacts, and (when `ENABLE_CODE_SCANNING=true` is set) uploads each image SARIF individually to GitHub Code Scanning (`trivy-image-agent`, `trivy-image-mock-erp`, `trivy-image-streamlit-ui`).
+5. **Verified Registry Promotion (`publish-images`):** Embeds `org.opencontainers.image.source` via `compose.yaml` (auto-linking every package to the repository on GHCR), authenticates to **GitHub Container Registry (`ghcr.io`)** via `secrets.GITHUB_TOKEN` (`permissions: packages: write`) or an optional `secrets.GHCR_TOKEN` PAT override, publishes immutable `sha-<7>`, full `<sha>`, `main`/`latest`, and `v*.*.*` tags under `ghcr.io/<owner>/<repo>/{agent,mock-erp,streamlit-ui}` with 3-attempt push retry (handling first-push GHCR manifest provisioning races), verifies every pushed image manifest with `docker manifest inspect`, and archives CycloneDX SBOM artifacts.
 6. **OWASP ZAP OpenAPI Scan (`dast-zap`):** Boots `postgres` + `mock-erp`, polls `http://127.0.0.1:8001/health`, scans `http://127.0.0.1:8001/openapi.json` via `ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py`, parses `report_json.json` in Python to print `High`/`Medium`/`Low`/`Informational` alert counts to stdout and `$GITHUB_STEP_SUMMARY`, and tears down containers cleanly in an `EXIT` trap.
 7. **Basic Kubernetes Cluster Helm Atomic Deployment (`deploy-minikube`):** Runs with pinned `kubectl` (`v1.31.4`), `helm` (`v3.17.3`), and `k3d` (`v5.8.3`) installed without `sudo` into `$HOME/.local/bin` (reusing pre-installed host binaries on self-hosted runners). Target selection priority:
    - **Persistent Cluster (`KUBECONFIG` / `KUBECONFIG_B64`):** When a GitHub Actions Secret `KUBECONFIG` or base64-encoded `KUBECONFIG_B64` is configured, deploys directly into your persistent Docker Desktop, Minikube, or cloud Kubernetes cluster (never deleted after the pipeline).
@@ -104,13 +104,15 @@ GitHub Actions automatically discovers [`.github/workflows/cicd.yml`](../../.git
    - Open **Settings → Environments** and create `minikube`, `staging`, and `production`.
    - On **`production`**, enable **Required reviewers** and add release approvers so `deploy-production` pauses on `v*.*.*` tags until explicitly approved.
    - Optionally restrict `production` deployment branches/tags to `v*.*.*`.
-3. **Optional Repository / Environment Secrets (**Settings → Secrets and variables → Actions**):**
+3. **Optional Repository / Environment Secrets & Variables (**Settings → Secrets and variables → Actions**):**
 
-| Secret | Scope | Purpose |
+| Secret / Variable | Type & Scope | Purpose |
 |---|---|---|
-| `SEMGREP_APP_TOKEN` | Repository | Enables optional advisory Semgrep OWASP/Python/FastAPI/Secrets rulesets in Stage 2B. |
-| `KUBECONFIG` or `KUBECONFIG_B64` | `minikube` Environment / Repo | Deploys Stage 5C directly into a persistent Docker Desktop, Minikube, or cloud Kubernetes cluster instead of an ephemeral `k3d` cluster. |
-| `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_PATH`, `DEPLOY_SSH_KEY` | `staging` / `production` Environments | Enables opt-in SSH Docker Compose deployment with `/health` gate & automatic rollback (cleanly skips when unset). |
+| `ENABLE_CODE_SCANNING` | Repository Variable (`true`) | Enables optional SARIF uploads to GitHub Security → Code Scanning via `upload-sarif@v4` (leave unset on repos without GitHub Code Scanning; SARIF files are always archived as job artifacts). |
+| `GHCR_TOKEN` | Repository Secret *(optional)* | Optional Classic PAT (`write:packages`, `read:packages`) override for GHCR if `GITHUB_TOKEN` is blocked by pre-existing unlinked packages or org package policies (otherwise `GITHUB_TOKEN` is used automatically). |
+| `SEMGREP_APP_TOKEN` | Repository Secret | Enables optional advisory Semgrep OWASP/Python/FastAPI/Secrets rulesets in Stage 2B. |
+| `KUBECONFIG` or `KUBECONFIG_B64` | `minikube` Environment / Repo Secret | Deploys Stage 5C directly into a persistent Docker Desktop, Minikube, or cloud Kubernetes cluster instead of an ephemeral `k3d` cluster. |
+| `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_PATH`, `DEPLOY_SSH_KEY` | `staging` / `production` Environment Secrets | Enables opt-in SSH Docker Compose deployment with `/health` gate & automatic rollback (cleanly skips when unset). |
 
 ### 3.2 Runner Setup (Self-Hosted Linux, Self-Hosted Windows, or GitHub-Hosted)
 
@@ -157,6 +159,18 @@ GitHub Actions automatically discovers [`.github/workflows/cicd.yml`](../../.git
    sudo ./svc.sh status
    ```
    Verify under **Settings → Actions → Runners** that the runner displays a green **Idle** status. It now starts automatically on boot and executes every push to `main` automatically in the background.
+   - **Running Multiple Parallel Runners on One Linux Host (Concurrent Stage 2+3 / Stage 5 Jobs):**
+     Because each runner executes one job at a time, registering 2–3 runners in separate directories (`~/actions-runner`, `~/actions-runner-2`, `~/actions-runner-3`) allows parallel Stage 2+3 and Stage 5 jobs to run simultaneously. All job-local paths (`$RUNNER_TEMP/ci-venv-<job>`, `$RUNNER_TEMP/docker-config-<job>`, `/tmp/trivy-cache-<run_id>-<job>`) are isolated per job so concurrent runners never collide:
+     ```bash
+     for idx in 2 3; do
+       mkdir -p ~/actions-runner-${idx}
+       tar xzf ./actions-runner-linux-x64-2.338.2.tar.gz -C ~/actions-runner-${idx}
+       (cd ~/actions-runner-${idx} && ./config.sh --unattended \
+         --url https://github.com/<owner>/<repo> --token <YOUR_RUNNER_TOKEN> \
+         --name "ubuntu-${idx}" --labels self-hosted,Linux,X64 && \
+         sudo ./svc.sh install "$USER" && sudo ./svc.sh start)
+     done
+     ```
    - **Useful Service Commands:**
      ```bash
      sudo ./svc.sh status            # Check live service status

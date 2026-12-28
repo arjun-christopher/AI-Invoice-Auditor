@@ -78,7 +78,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload Stage 1 summary artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: lint-summary
           retention-days: 14
@@ -131,7 +131,7 @@ jobs:
     needs: [lint-and-config]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -164,7 +164,7 @@ jobs:
 
       - name: Upload Stage 2A test & coverage artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: unit-reports
           retention-days: 14
@@ -193,7 +193,7 @@ jobs:
       security-events: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -227,43 +227,44 @@ jobs:
       - name: Run Stage 2B SAST, Trivy & Red-Team security gates
         env:
           SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+          TRIVY_CACHE_DIR: /tmp/trivy-cache-${{ github.run_id }}-${{ github.job }}
         run: bash scripts/ci.sh security
 
       - name: Upload Semgrep SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/semgrep.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/semgrep.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/semgrep.sarif
           category: semgrep-sast
 
       - name: Upload Trivy IaC SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-iac.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-iac.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-iac.sarif
           category: trivy-iac
 
       - name: Upload Trivy Secrets SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-secrets.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-secrets.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-secrets.sarif
           category: trivy-secrets
 
       - name: Upload Trivy Dependency CVE SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-vulns.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-vulns.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-vulns.sarif
           category: trivy-vulns
 
       - name: Upload Stage 2B security artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: security-reports
           retention-days: 14
@@ -276,7 +277,7 @@ jobs:
 
       - name: Clean up ephemeral job venv & Trivy caches
         if: always()
-        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" /tmp/trivy-cache /tmp/trivy-* 2>/dev/null || true
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" "/tmp/trivy-cache-${GITHUB_RUN_ID}-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 2C — Locust Load Plan & Offline Headless SLA Burst
@@ -288,7 +289,7 @@ jobs:
     needs: [lint-and-config]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -310,7 +311,7 @@ jobs:
 
       - name: Upload Stage 2C load artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: load-reports
           retention-days: 14
@@ -334,7 +335,7 @@ jobs:
     needs: [lint-and-config]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -357,14 +358,17 @@ jobs:
           uv pip install --no-compile --python "${CI_VENV}/bin/python" pyyaml==6.0.3
 
       - name: Build, verify Spec Check 5, scan images & export SBOMs
+        env:
+          TRIVY_CACHE_DIR: /tmp/trivy-cache-${{ github.run_id }}-${{ github.job }}
         run: |
-          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
-          export DOCKER_CONFIG=/tmp/docker-config
+          DOCKER_CFG="${RUNNER_TEMP}/docker-config-${GITHUB_JOB}"
+          mkdir -p "$DOCKER_CFG" && printf '{"auths":{}}\n' > "${DOCKER_CFG}/config.json"
+          export DOCKER_CONFIG="$DOCKER_CFG"
           bash scripts/ci.sh build-images --sbom-dir outputs/ci/sbom
 
       - name: Upload Stage 3A build, SBOM & Trivy SARIF artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-images-reports
           retention-days: 30
@@ -376,7 +380,7 @@ jobs:
 
       - name: Clean up ephemeral job venv & Trivy caches
         if: always()
-        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" /tmp/trivy-cache /tmp/trivy-* 2>/dev/null || true
+        run: rm -rf "${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}" "/tmp/trivy-cache-${GITHUB_RUN_ID}-${GITHUB_JOB}" 2>/dev/null || true
 
   # ----------------------------------------------------------------------------
   # Stage 3B — Container Image Trivy Vulnerability Report & SARIF Summary
@@ -392,7 +396,7 @@ jobs:
       security-events: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -402,7 +406,7 @@ jobs:
           enable-cache: false
 
       - name: Download Stage 3A Trivy SARIF artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: build-images-reports
           path: outputs/ci
@@ -415,32 +419,32 @@ jobs:
           bash scripts/ci.sh trivy-scan
 
       - name: Upload agent image SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-image-agent_v2.3.1.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-image-agent_v2.3.1.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-image-agent_v2.3.1.sarif
           category: trivy-image-agent
 
       - name: Upload mock-erp image SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-image-mock-erp_v2.0.2.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-image-mock-erp_v2.0.2.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-image-mock-erp_v2.0.2.sarif
           category: trivy-image-mock-erp
 
       - name: Upload streamlit-ui image SARIF to GitHub Code Scanning
-        if: always() && hashFiles('outputs/ci/trivy-image-streamlit-ui_v2.0.2.sarif') != ''
+        if: always() && vars.ENABLE_CODE_SCANNING == 'true' && hashFiles('outputs/ci/trivy-image-streamlit-ui_v2.0.2.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: outputs/ci/trivy-image-streamlit-ui_v2.0.2.sarif
           category: trivy-image-streamlit-ui
 
       - name: Upload Stage 3B Trivy summary artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: trivy-scan-reports
           retention-days: 14
@@ -473,7 +477,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -491,14 +495,15 @@ jobs:
 
       - name: Build images & run live 8-container stack smoke
         run: |
-          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
-          export DOCKER_CONFIG=/tmp/docker-config
+          DOCKER_CFG="${RUNNER_TEMP}/docker-config-${GITHUB_JOB}"
+          mkdir -p "$DOCKER_CFG" && printf '{"auths":{}}\n' > "${DOCKER_CFG}/config.json"
+          export DOCKER_CONFIG="$DOCKER_CFG"
           bash scripts/ci.sh build-images --skip-trivy
           bash scripts/ci.sh smoke
 
       - name: Upload Stage 4 smoke & stack log artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: smoke-reports
           retention-days: 14
@@ -530,7 +535,7 @@ jobs:
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -549,11 +554,15 @@ jobs:
       - name: Build, publish & verify images on GitHub Container Registry (GHCR)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
-          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
-          export DOCKER_CONFIG=/tmp/docker-config
+          DOCKER_CFG="${RUNNER_TEMP}/docker-config-${GITHUB_JOB}"
+          mkdir -p "$DOCKER_CFG" && printf '{"auths":{}}\n' > "${DOCKER_CFG}/config.json"
+          export DOCKER_CONFIG="$DOCKER_CFG"
           GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          if [ -z "${GITHUB_TOKEN:-}" ] || ! printf '%s' "$GITHUB_TOKEN" | docker login "$GHCR_REGISTRY" -u "$GITHUB_ACTOR" --password-stdin; then
+          REGISTRY_USER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REGISTRY_TOKEN="${GHCR_TOKEN:-${GITHUB_TOKEN:-}}"
+          if [ -z "${REGISTRY_TOKEN:-}" ] || ! printf '%s' "$REGISTRY_TOKEN" | docker login "$GHCR_REGISTRY" -u "$REGISTRY_USER" --password-stdin; then
             echo "[ci] GitHub Container Registry (GHCR) authentication unavailable — skipping publish cleanly."
             mkdir -p outputs/ci/sbom
             printf '# Stage 5a Summary — Publish Images\n- **Status:** SKIPPED CLEANLY (GHCR authentication unavailable in this workflow run)\n' > outputs/ci/summary-publish.md
@@ -573,7 +582,7 @@ jobs:
 
       - name: Upload Stage 5A publish & SBOM artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: publish-reports
           retention-days: 30
@@ -600,7 +609,7 @@ jobs:
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -618,13 +627,14 @@ jobs:
 
       - name: Run OWASP ZAP OpenAPI DAST scan
         run: |
-          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
-          export DOCKER_CONFIG=/tmp/docker-config
+          DOCKER_CFG="${RUNNER_TEMP}/docker-config-${GITHUB_JOB}"
+          mkdir -p "$DOCKER_CFG" && printf '{"auths":{}}\n' > "${DOCKER_CFG}/config.json"
+          export DOCKER_CONFIG="$DOCKER_CFG"
           bash scripts/ci.sh dast-zap
 
       - name: Upload Stage 5B ZAP DAST artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: dast-zap-reports
           retention-days: 14
@@ -659,7 +669,7 @@ jobs:
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up uv & portable Python ${{ env.PYTHON_VERSION }}
         uses: astral-sh/setup-uv@v7
@@ -690,27 +700,31 @@ jobs:
             rm -rf /tmp/linux-amd64
           fi
           if [ -z "${KUBECONFIG:-}" ] && [ -z "${KUBECONFIG_B64:-}" ] && ! command -v k3d >/dev/null 2>&1; then
-            curl -sfL "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64" -o "$HOME/.local/bin/k3d"
-            chmod +x "$HOME/.local/bin/k3d"
+            curl -sfL "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64" -o "${RUNNER_TEMP}/k3d"
+            chmod +x "${RUNNER_TEMP}/k3d" && mv "${RUNNER_TEMP}/k3d" "$HOME/.local/bin/k3d"
           fi
 
       - name: Deploy & verify Helm chart on Kubernetes cluster
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
           KUBECONFIG: ${{ secrets.KUBECONFIG }}
           KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
         run: |
-          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
-          export DOCKER_CONFIG=/tmp/docker-config
+          DOCKER_CFG="${RUNNER_TEMP}/docker-config-${GITHUB_JOB}"
+          mkdir -p "$DOCKER_CFG" && printf '{"auths":{}}\n' > "${DOCKER_CFG}/config.json"
+          export DOCKER_CONFIG="$DOCKER_CFG"
           GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          if [ -n "${GITHUB_TOKEN:-}" ]; then
-            printf '%s' "$GITHUB_TOKEN" | docker login "$GHCR_REGISTRY" -u "$GITHUB_ACTOR" --password-stdin || true
+          REGISTRY_USER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REGISTRY_TOKEN="${GHCR_TOKEN:-${GITHUB_TOKEN:-}}"
+          if [ -n "${REGISTRY_TOKEN:-}" ]; then
+            printf '%s' "$REGISTRY_TOKEN" | docker login "$GHCR_REGISTRY" -u "$REGISTRY_USER" --password-stdin || true
           fi
           bash scripts/ci.sh deploy-minikube "$GHCR_IMAGE_PREFIX" "sha-${GITHUB_SHA:0:7}"
 
       - name: Upload Stage 5C Kubernetes deploy summary artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: deploy-minikube-reports
           retention-days: 14
@@ -735,7 +749,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Deploy promoted SHA tag to staging
         env:
@@ -745,19 +759,20 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          trap 'rm -f /tmp/ci_deploy_key' EXIT
+          DEPLOY_KEY_FILE="${RUNNER_TEMP}/ci_deploy_key"
+          trap 'rm -f "$DEPLOY_KEY_FILE"' EXIT
           GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           if [ -n "${DEPLOY_SSH_KEY:-}" ]; then
             umask 077
-            printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/ci_deploy_key
-            chmod 600 /tmp/ci_deploy_key
-            export DEPLOY_SSH_KEY_FILE=/tmp/ci_deploy_key
+            printf '%s\n' "$DEPLOY_SSH_KEY" > "$DEPLOY_KEY_FILE"
+            chmod 600 "$DEPLOY_KEY_FILE"
+            export DEPLOY_SSH_KEY_FILE="$DEPLOY_KEY_FILE"
           fi
           bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "sha-${GITHUB_SHA:0:7}"
 
       - name: Upload Stage 5D staging deploy summary artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: deploy-staging-reports
           retention-days: 14
@@ -780,7 +795,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Deploy release tag to production
         env:
@@ -790,19 +805,20 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          trap 'rm -f /tmp/ci_deploy_key' EXIT
+          DEPLOY_KEY_FILE="${RUNNER_TEMP}/ci_deploy_key"
+          trap 'rm -f "$DEPLOY_KEY_FILE"' EXIT
           GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           if [ -n "${DEPLOY_SSH_KEY:-}" ]; then
             umask 077
-            printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/ci_deploy_key
-            chmod 600 /tmp/ci_deploy_key
-            export DEPLOY_SSH_KEY_FILE=/tmp/ci_deploy_key
+            printf '%s\n' "$DEPLOY_SSH_KEY" > "$DEPLOY_KEY_FILE"
+            chmod 600 "$DEPLOY_KEY_FILE"
+            export DEPLOY_SSH_KEY_FILE="$DEPLOY_KEY_FILE"
           fi
           bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "${GITHUB_REF_NAME}"
 
       - name: Upload Stage 5E production deploy summary artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: deploy-production-reports
           retention-days: 30
