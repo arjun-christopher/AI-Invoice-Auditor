@@ -61,8 +61,9 @@ Navigation directory for all feature guides and architecture diagrams in `docs/`
 
 > All diagrams distinguish **Mandatory Core** components (solid borders & arrows) from **Optional / Opt-In / Fail-Open** add-ons (dashed borders & arrows — the core system operates cleanly without them).
 
-| Diagram | Scope | Vector Image | Mermaid Source |
+| Diagram / Asset | Scope | Image | Mermaid Source |
 |---|---|---|---|
 | High-Level System Architecture | All 9 pinned images (6 core + 3 optional profiles), AWS Bedrock / Ollama, Langfuse Cloud, Lakera Guard v2, CI/CD & Kubernetes auto-scaling | [high_level_architecture.svg](diagrams/high_level_architecture.svg) | [high_level_architecture.mmd](diagrams/high_level_architecture.mmd) |
 | A2A Protocol v1.0+ & Hybrid Multi-Framework | LangGraph + Google ADK + FastMCP (29 tools) inside `agent:v2.3.1` with Mandatory Core & Optional Add-Ons | [a2a_architecture.svg](diagrams/a2a_architecture.svg) | [a2a_architecture.mmd](diagrams/a2a_architecture.mmd) |
 | LangGraph Orchestration | Main Graph, 4 compiled subgraphs (42 functional nodes), & Optional Fail-Open Runtime Hooks | [langgraph.svg](diagrams/langgraph.svg) | [langgraph.mmd](diagrams/langgraph.mmd) |
+| Project Logo | Custom transparent hexagonal AI Invoice Auditor emblem used in `README.md` | [logo.png](diagrams/logo.png) | — |
