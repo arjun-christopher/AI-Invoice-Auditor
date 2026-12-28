@@ -827,15 +827,17 @@ cmd_smoke() {
       --env-file .env \
       -v "$ROOT_DIR:/workspace" -w /workspace \
       -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+      -e PYTHONDONTWRITEBYTECODE=1 \
       -e PIP_DEFAULT_TIMEOUT=120 \
       -e PYTHONPATH=/workspace \
       -e HOST_UID="$(id -u)" \
       -e HOST_GID="$(id -g)" \
       agent:v2.3.1 bash -c "
-        trap 'chown -R \"\${HOST_UID}:\${HOST_GID}\" \"$CI_OUT\" tests/integration tests/security 2>/dev/null || true' EXIT
+        trap 'chown -R \"\${HOST_UID}:\${HOST_GID}\" \"$CI_OUT\" outputs data tests .pytest_cache 2>/dev/null || true' EXIT
         /opt/venv/bin/python -m ensurepip --upgrade >/dev/null 2>&1 || true
         /opt/venv/bin/python -m pip install -q --no-cache-dir pytest==9.2.0 locust==2.48.0 &&
         /opt/venv/bin/pytest -v \
+          -o cache_dir=/tmp/.pytest_cache \
           --junitxml='$CI_OUT/junit-smoke.xml' \
           tests/integration/test_observability_live.py \
           tests/integration/test_services_live.py \

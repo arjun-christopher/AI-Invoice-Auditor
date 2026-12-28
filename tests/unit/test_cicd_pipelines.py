@@ -192,13 +192,25 @@ def test_github_actions_pipeline_structure_pinned_versions_and_parallel_dag():
         "trivy-scan",
     }
 
-    # SARIF Code Scanning upload wired in SAST and Trivy image scan jobs
+    # SARIF Code Scanning upload wired in SAST and Trivy image scan jobs (1 file per unique category)
+    seen_sarif_categories: set[str] = set()
     for sarif_job in ("sast-and-supply-chain", "trivy-scan"):
-        assert jobs[sarif_job].get("permissions", {}).get("security-events") == "write"
-        assert any(
-            str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
-            for s in jobs[sarif_job]["steps"]
-        ), f"Job '{sarif_job}' must upload SARIF to GitHub Code Scanning"
+        perms = jobs[sarif_job].get("permissions") or {}
+        assert perms.get("security-events") == "write"
+        assert perms.get("actions") == "read"
+        sarif_steps = [
+            s for s in jobs[sarif_job]["steps"] if str(s.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
+        ]
+        assert sarif_steps, f"Job '{sarif_job}' must upload SARIF to GitHub Code Scanning"
+        for step in sarif_steps:
+            with_cfg = step.get("with") or {}
+            sarif_path = str(with_cfg.get("sarif_file", ""))
+            category = str(with_cfg.get("category", ""))
+            assert sarif_path.endswith(".sarif"), f"upload-sarif in '{sarif_job}' must upload a single .sarif file: {sarif_path}"
+            assert category and category not in seen_sarif_categories, (
+                f"Duplicate or missing SARIF category '{category}' in '{sarif_job}'"
+            )
+            seen_sarif_categories.add(category)
 
     # Stage 5 release & deploy contracts
     assert jobs["publish-images"]["needs"] == ["live-stack-and-dast"]

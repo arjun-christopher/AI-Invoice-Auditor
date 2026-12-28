@@ -189,6 +189,7 @@ jobs:
     needs: [lint-and-config]
     permissions:
       contents: read
+      actions: read
       security-events: write
     steps:
       - name: Checkout repository
@@ -228,22 +229,37 @@ jobs:
           SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
         run: bash scripts/ci.sh security
 
-      - name: Stage SARIF files for GitHub Code Scanning
-        if: always()
-        run: |
-          mkdir -p outputs/ci/sarif-upload
-          shopt -s nullglob
-          for sf in outputs/ci/*.sarif; do
-            cp "$sf" outputs/ci/sarif-upload/
-          done
-
-      - name: Upload SAST & Trivy SARIF to GitHub Code Scanning
-        if: always()
+      - name: Upload Semgrep SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/semgrep.sarif') != ''
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: outputs/ci/sarif-upload
-          category: sast-and-supply-chain
+          sarif_file: outputs/ci/semgrep.sarif
+          category: semgrep-sast
+
+      - name: Upload Trivy IaC SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-iac.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/trivy-iac.sarif
+          category: trivy-iac
+
+      - name: Upload Trivy Secrets SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-secrets.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/trivy-secrets.sarif
+          category: trivy-secrets
+
+      - name: Upload Trivy Dependency CVE SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-vulns.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/trivy-vulns.sarif
+          category: trivy-vulns
 
       - name: Upload Stage 2B security artifacts
         if: always()
@@ -372,6 +388,7 @@ jobs:
     needs: [build-and-verify-images]
     permissions:
       contents: read
+      actions: read
       security-events: write
     steps:
       - name: Checkout repository
@@ -397,22 +414,29 @@ jobs:
           export PATH="${CI_VENV}/bin:$PATH"
           bash scripts/ci.sh trivy-scan
 
-      - name: Stage image SARIF files for GitHub Code Scanning
-        if: always()
-        run: |
-          mkdir -p outputs/ci/sarif-images
-          shopt -s nullglob
-          for sf in outputs/ci/trivy-image-*.sarif; do
-            cp "$sf" outputs/ci/sarif-images/
-          done
-
-      - name: Upload container image SARIF to GitHub Code Scanning
-        if: always()
+      - name: Upload agent image SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-image-agent_v2.3.1.sarif') != ''
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: outputs/ci/sarif-images
-          category: trivy-container-images
+          sarif_file: outputs/ci/trivy-image-agent_v2.3.1.sarif
+          category: trivy-image-agent
+
+      - name: Upload mock-erp image SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-image-mock-erp_v2.0.2.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/trivy-image-mock-erp_v2.0.2.sarif
+          category: trivy-image-mock-erp
+
+      - name: Upload streamlit-ui image SARIF to GitHub Code Scanning
+        if: always() && hashFiles('outputs/ci/trivy-image-streamlit-ui_v2.0.2.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/trivy-image-streamlit-ui_v2.0.2.sarif
+          category: trivy-image-streamlit-ui
 
       - name: Upload Stage 3B Trivy summary artifacts
         if: always()
