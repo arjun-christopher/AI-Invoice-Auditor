@@ -13,11 +13,19 @@ from integrations.pool import get_agent_pool
 
 
 class InvoiceBusyError(RuntimeError):
+    """Raised when another worker already holds the advisory lock for an invoice."""
+
     pass
 
 
 @contextmanager
 def invoice_lock(invoice_id: str) -> Iterator[None]:
+    """Acquire a non-blocking PostgreSQL session advisory lock for ``invoice_id``.
+
+    Uses ``pg_try_advisory_lock(hashtextextended(...))`` with autocommit enabled on
+    a pooled connection so the lock is held across the entire ``with`` block and
+    explicitly released on exit. Raises ``InvoiceBusyError`` if already locked.
+    """
     with get_agent_pool().connection() as conn:
         conn.autocommit = True
         got = conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS ok",

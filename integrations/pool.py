@@ -23,6 +23,13 @@ _reader: ConnectionPool | None = None
 
 
 def _pool(dsn: str, name: str, *, search_path: str, autocommit: bool, max_size: int) -> ConnectionPool:
+    """Create, configure, and open a PostgreSQL connection pool.
+
+    Configures ``dict_row`` row factories, the requested ``search_path``, and
+    ``autocommit`` mode (disabling prepared statements when autocommit is
+    enabled so LangGraph ``PostgresSaver`` pipelines work across pooled
+    connections). Waits up to ``STARTUP_TIMEOUT_SECONDS`` for startup.
+    """
     s = get_settings()
     kwargs = {"row_factory": dict_row, "autocommit": autocommit,
               "options": f"-c search_path={search_path}"}
@@ -36,6 +43,7 @@ def _pool(dsn: str, name: str, *, search_path: str, autocommit: bool, max_size: 
 
 
 def init_pools() -> None:
+    """Lazily initialize the agent, checkpointer, and read-only connection pools."""
     global _agent, _checkpointer, _reader
     s = get_settings()
     if _agent is None:
@@ -49,24 +57,28 @@ def init_pools() -> None:
 
 
 def get_agent_pool() -> ConnectionPool:
+    """Return the transactional ``agent`` pool (``audit`` schema); raises if uninitialized."""
     if _agent is None:
         raise RuntimeError("init_pools() was not called")
     return _agent
 
 
 def get_checkpointer_pool() -> ConnectionPool:
+    """Return the autocommit ``checkpointer`` pool (``agent`` schema); raises if uninitialized."""
     if _checkpointer is None:
         raise RuntimeError("init_pools() was not called")
     return _checkpointer
 
 
 def get_reader_pool() -> ConnectionPool:
+    """Return the read-only ``reader`` pool (``audit_reader`` role); raises if uninitialized."""
     if _reader is None:
         raise RuntimeError("init_pools() was not called")
     return _reader
 
 
 def close_pools() -> None:
+    """Close all open connection pools and reset module-level pool references to ``None``."""
     global _agent, _checkpointer, _reader
     for p in (_agent, _checkpointer, _reader):
         if p is not None:
@@ -75,6 +87,7 @@ def close_pools() -> None:
 
 
 def ping() -> bool:
+    """Run ``SELECT 1`` on the agent pool (3s timeout) and return ``True`` if reachable."""
     try:
         with get_agent_pool().connection(timeout=3) as conn:
             conn.execute("SELECT 1")

@@ -2,10 +2,10 @@
 and Deduplication sub-services (Spec 3.1).
 
 Sub-services verified:
-  1. agents/watcher.py   (FolderMonitor polling, stability window, ignored temp files,
+  1. core_agents/watcher.py   (FolderMonitor polling, stability window, ignored temp files,
                           metadata .json priority, unsupported rejection, lifecycle)
-  2. agents/files.py     (BLAKE3 content checksum, atomic collision-safe archive_file)
-  3. agents/metadata.py  (read_metadata_file, find_metadata_for, po_from_text, as_state)
+  2. core_agents/files.py     (BLAKE3 content checksum, atomic collision-safe archive_file)
+  3. core_agents/metadata.py  (read_metadata_file, find_metadata_for, po_from_text, as_state)
   4. workflows/ingestion (compute_checksum guards, duplicate content detection across renames)
 
 Grouped log output: tests/unit/test_monitor.log
@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 from blake3 import blake3
 
-from agents import files, metadata, watcher
-from agents.domain import EmailMetadata
+from core_agents import files, metadata, watcher
+from core_agents.domain import EmailMetadata
 from config.config import get_settings
 from tests.log_helper import capture_logs_to
 from workflows.ingestion import nodes as ingestion_nodes
@@ -32,9 +32,10 @@ log = logging.getLogger("test_monitor")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture monitor, file, metadata, and ingestion node logs into the paired grouped log file."""
     with capture_logs_to(
         __file__,
-        logger_names=("test_monitor", "monitor", "agents.files", "agents.metadata", "workflows.ingestion.nodes"),
+        logger_names=("test_monitor", "monitor", "core_agents.files", "core_agents.metadata", "workflows.ingestion.nodes"),
     ) as path:
         log.info("=== START: Monitor, Checksum, Metadata & Deduplication Unit Tests ===")
         yield path
@@ -42,6 +43,11 @@ def _grouped_log():
 
 
 def test_monitor_waits_for_stable_file_and_rejects_unsupported(env, monkeypatch: pytest.MonkeyPatch):
+    """Verify `FolderMonitor` defers unstable files, ignores temp/hidden names, and rejects bad types.
+
+    Drops valid, unsupported, hidden, and partial-download files into `INCOMING_DIR`, asserts the
+    first scan only rejects `.csv`, then waits past `FILE_STABLE_SECONDS` and confirms `.pdf` ingests.
+    """
     log.info("--- [1/9] FolderMonitor stability window, ignored temp files, and unsupported rejection ---")
     _, repo, _, _ = env
     s = get_settings()
@@ -51,7 +57,7 @@ def test_monitor_waits_for_stable_file_and_rejects_unsupported(env, monkeypatch:
 
     m = watcher.FolderMonitor()
     (s.INCOMING_DIR / "a.pdf").write_bytes(b"%PDF-1.4 content")
-    (s.INCOMING_DIR / "notes.txt").write_bytes(b"plain notes")
+    (s.INCOMING_DIR / "notes.csv").write_bytes(b"plain notes")
     (s.INCOMING_DIR / ".hidden.pdf").write_bytes(b"hidden")
     (s.INCOMING_DIR / "~$lock.docx").write_bytes(b"office lock")
     (s.INCOMING_DIR / "big.pdf.part").write_bytes(b"partial upload")
@@ -61,8 +67,8 @@ def test_monitor_waits_for_stable_file_and_rejects_unsupported(env, monkeypatch:
     first_pass = m.scan_once()
     log.info("  first scan submitted=%d | failed_dir=%s", first_pass, [p.name for p in s.FAILED_DIR.iterdir()])
     assert first_pass == 0
-    assert (s.FAILED_DIR / "notes.txt").exists()
-    assert any(e["event"] == "unsupported_type" and e["file_name"] == "notes.txt" for e in repo.events)
+    assert (s.FAILED_DIR / "notes.csv").exists()
+    assert any(e["event"] == "unsupported_type" and e["file_name"] == "notes.csv" for e in repo.events)
     assert (s.INCOMING_DIR / ".hidden.pdf").exists()
     assert (s.INCOMING_DIR / "~$lock.docx").exists()
     assert (s.INCOMING_DIR / "big.pdf.part").exists()
@@ -77,25 +83,27 @@ def test_monitor_waits_for_stable_file_and_rejects_unsupported(env, monkeypatch:
 
 
 def test_monitor_routes_all_supported_extensions(env, monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [2/9] FolderMonitor accepts .pdf, .docx, and .png (case-insensitive) ---")
+    """Verify `FolderMonitor` dispatches `.pdf`, `.docx`, `.png`, and `.txt` case-insensitively."""
+    log.info("--- [2/9] FolderMonitor accepts .pdf, .docx, .png, and .txt (case-insensitive) ---")
     s = get_settings()
     monkeypatch.setattr(s, "FILE_STABLE_SECONDS", 0.0)
     processed: list[str] = []
     monkeypatch.setattr(watcher.runner, "ingest_file", lambda p: processed.append(p.name) or {"status": "extracted"})
 
     m = watcher.FolderMonitor()
-    for name in ("inv1.pdf", "inv2.DOCX", "inv3.Png"):
+    for name in ("inv1.pdf", "inv2.DOCX", "inv3.Png", "inv4.TxT"):
         (s.INCOMING_DIR / name).write_bytes(b"data-" + name.encode())
 
     submitted = m.scan_once()
     m._pool.shutdown(wait=True)
     log.info("  submitted=%d | processed=%s", submitted, sorted(processed))
-    assert submitted == 3
-    assert sorted(processed) == ["inv1.pdf", "inv2.DOCX", "inv3.Png"]
+    assert submitted == 4
+    assert sorted(processed) == ["inv1.pdf", "inv2.DOCX", "inv3.Png", "inv4.TxT"]
     log.info("PASS [2/9]: All supported invoice extensions routed cleanly")
 
 
 def test_monitor_processes_metadata_json_before_invoices_and_rejects_invalid_json(env, monkeypatch: pytest.MonkeyPatch):
+    """Verify valid email metadata `.json` moves to `METADATA_DIR` before invoice ingest and invalid fails."""
     log.info("--- [3/9] FolderMonitor metadata .json priority and invalid JSON rejection ---")
     _, repo, _, _ = env
     s = get_settings()
@@ -136,6 +144,7 @@ def test_monitor_processes_metadata_json_before_invoices_and_rejects_invalid_jso
 
 
 def test_monitor_skips_in_flight_and_lifecycle_start_stop(env, monkeypatch: pytest.MonkeyPatch):
+    """Verify `FolderMonitor.start()` runs background scans, updates `last_scan_at`, and stops cleanly."""
     log.info("--- [4/9] FolderMonitor start/stop lifecycle and thread liveness ---")
     s = get_settings()
     monkeypatch.setattr(s, "POLL_INTERVAL_SECONDS", 0.05)
@@ -156,6 +165,7 @@ def test_monitor_skips_in_flight_and_lifecycle_start_stop(env, monkeypatch: pyte
 
 
 def test_blake3_checksum_deterministic_and_content_sensitive(tmp_path: Path):
+    """Verify `blake3_file` returns a 64-hex digest invariant across renames and sensitive to 1-byte edits."""
     log.info("--- [5/9] BLAKE3 file checksum determinism and rename invariance ---")
     p1 = tmp_path / "vendor_a.pdf"
     p2 = tmp_path / "renamed_copy.pdf"
@@ -177,6 +187,7 @@ def test_blake3_checksum_deterministic_and_content_sensitive(tmp_path: Path):
 
 
 def test_archive_file_atomic_collision_safe_and_idempotent(tmp_path: Path):
+    """Verify `archive_file` disambiguates name collisions with tags and handles already-moved sources."""
     log.info("--- [6/9] archive_file collision safety, tag suffixing, and idempotency ---")
     src = tmp_path / "in"
     dest = tmp_path / "out"
@@ -202,7 +213,8 @@ def test_archive_file_atomic_collision_safe_and_idempotent(tmp_path: Path):
 
 
 def test_metadata_lookup_newest_case_insensitive_and_po_regex(env):
-    log.info("--- [7/9] agents/metadata.py parsing, case-insensitive lookup, newest-wins, and PO regex ---")
+    """Verify metadata newest-file precedence, invalid-file filtering, `po_from_text`, and `as_state`."""
+    log.info("--- [7/9] core_agents/metadata.py parsing, case-insensitive lookup, newest-wins, and PO regex ---")
     s = get_settings()
     older = s.METADATA_DIR / "old.json"
     newer = s.METADATA_DIR / "new.json"
@@ -248,6 +260,7 @@ def test_metadata_lookup_newest_case_insensitive_and_po_regex(env):
 
 
 def test_compute_checksum_validates_extension_empty_and_oversized(env, make_file, monkeypatch: pytest.MonkeyPatch):
+    """Verify `compute_checksum` fails unsupported, empty, and oversized files and logs valid detections."""
     log.info("--- [8/9] Ingestion compute_checksum rejects unsupported, empty, and oversized files ---")
     _, repo, _, _ = env
 
@@ -272,6 +285,7 @@ def test_compute_checksum_validates_extension_empty_and_oversized(env, make_file
 
 
 def test_duplicate_detection_archives_to_duplicates_folder(env, make_file):
+    """Verify renamed duplicate content routes to `record_duplicate` and archives under `duplicates/`."""
     log.info("--- [9/9] Duplicate content detection across renamed files ---")
     _, repo, _, _ = env
     f1 = make_file("orig.pdf", b"identical-invoice-bytes")
@@ -294,3 +308,56 @@ def test_duplicate_detection_archives_to_duplicates_folder(env, make_file):
     assert dup_path.exists() and dup_path.parent.name == "duplicates"
     assert any(e["event"] == "duplicate" and e["file_name"] == "renamed_duplicate.pdf" for e in repo.events)
     log.info("PASS [9/9]: Duplicate content skipped, logged in file_events, and archived to processed/duplicates/")
+
+
+def test_failed_ingestion_can_be_reuploaded_and_processed_after_recovery(env, make_file, monkeypatch: pytest.MonkeyPatch):
+    """Verify a failed invoice can be re-uploaded after recovery while a 3rd upload triggers dedup.
+
+    Simulates a parsing failure on attempt 1 (archiving to `FAILED_DIR`), restores `parse_invoice`
+    so attempt 2 succeeds into `PROCESSED_DIR`, and asserts attempt 3 is blocked as `duplicate`.
+    """
+    log.info("--- [10/10] Re-uploading identical invoice after LLM ingestion failure processes cleanly ---")
+    from core_agents import parsing
+    from workflows import runner
+
+    _, repo, _, _ = env
+    raw_bytes = b"%PDF-1.4 identical-invoice-reupload-test"
+
+    # 1) First upload fails during ingestion because the LLM backend is unavailable
+    f_fail = make_file("INV_RETRY_001.pdf", raw_bytes)
+    orig_parse = parsing.parse_invoice
+    monkeypatch.setattr(
+        parsing,
+        "parse_invoice",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("Bedrock/LLM temporarily unavailable")),
+    )
+    res_fail = runner.ingest_file(f_fail)
+    assert res_fail["status"] == "failed"
+    assert res_fail["awaiting_review"] is False
+    failed_id = res_fail["invoice_id"]
+    assert repo.invoices[failed_id]["status"] == "failed"
+    # Archived to failed/ and DB file_path points to the archived failed/ location
+    failed_archived = Path(repo.invoices[failed_id]["path"])
+    assert failed_archived.exists() and failed_archived.parent == get_settings().FAILED_DIR
+    assert not f_fail.exists()
+    log.info("  attempt 1 (LLM down): status=failed | archived_to=%s", failed_archived)
+
+    # 2) Backend recovers -> user re-uploads the EXACT same file (same name & BLAKE3 checksum)
+    monkeypatch.setattr(parsing, "parse_invoice", orig_parse)
+    f_retry = make_file("INV_RETRY_001.pdf", raw_bytes)
+    res_ok = runner.ingest_file(f_retry)
+    assert res_ok["awaiting_review"] is True
+    ok_id = res_ok["invoice_id"]
+    assert ok_id != failed_id
+    assert repo.invoices[ok_id]["status"] == "awaiting_review"
+    assert Path(repo.invoices[ok_id]["path"]).parent == get_settings().PROCESSED_DIR
+    log.info("  attempt 2 (LLM recovered, re-upload): awaiting_review=True db_status=%s | invoice_id=%s",
+             repo.invoices[ok_id]["status"], ok_id)
+
+    # 3) Re-uploading a 3rd time AFTER a successful ingestion IS caught as a duplicate
+    f_dup = make_file("INV_RETRY_001.pdf", raw_bytes)
+    res_dup = runner.ingest_file(f_dup)
+    assert res_dup["status"] == "duplicate"
+    assert res_dup["awaiting_review"] is False
+    log.info("  attempt 3 (post-success re-upload): status=duplicate (blocked as expected)")
+    log.info("PASS [10/10]: Failed ingestion retry succeeds on re-upload, then active duplicate guard engages")

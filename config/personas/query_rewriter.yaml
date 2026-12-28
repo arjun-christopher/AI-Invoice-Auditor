@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Audit Search Query Rewriter Agent
-# Used by: agents/rag_agents/rag.py (rewrite_query)
+# Used by: core_agents/rag_agents/rag.py (rewrite_query)
 # =============================================================
 
 name: "Audit Query Rewriter"

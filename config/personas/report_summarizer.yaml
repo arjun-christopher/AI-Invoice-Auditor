@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Audit Report Summarizer Agent
-# Used by: agents/reporting.py (summarize)
+# Used by: core_agents/reporting.py (summarize)
 # =============================================================
 
 name: "Audit Report Summarizer"

@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.configMapName }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  ENVIRONMENT: {{ .Values.env.environment | quote }}
+  POSTGRES_HOST: {{ .Values.env.postgresHost | quote }}
+  POSTGRES_PORT: {{ .Values.env.postgresPort | quote }}
+  POSTGRES_DB: {{ .Values.env.postgresDb | quote }}
+  QDRANT_URL: {{ .Values.env.qdrantUrl | quote }}
+  QDRANT_COLLECTION: {{ .Values.env.qdrantCollection | quote }}
+  REDIS_URL: {{ .Values.env.redisUrl | quote }}
+  ERP_BASE_URL: {{ .Values.env.erpBaseUrl | quote }}
+  ERP_URL: {{ .Values.env.erpUrl | quote }}
+  AGENT_URL: {{ .Values.env.agentUrl | quote }}
+  STREAMLIT_URL: {{ .Values.env.streamlitUrl | quote }}
+  AWS_REGION_NAME: {{ .Values.env.awsRegionName | quote }}
+  LLM_REASONING_MODEL: {{ .Values.env.llmReasoningModel | quote }}
+  LLM_TRANSLATION_MODEL: {{ .Values.env.llmTranslationModel | quote }}
+  LLM_RAG_MODEL: {{ .Values.env.llmRagModel | quote }}
+  LLM_FAST_MODEL: {{ .Values.env.llmFastModel | quote }}
+  LLM_VISION_MODEL: {{ .Values.env.llmVisionModel | quote }}
+  RERANK_MODEL: {{ .Values.env.rerankModel | quote }}
+  EMBEDDING_MODEL: {{ .Values.env.embeddingModel | quote }}
+  EMBEDDING_DIM: {{ .Values.env.embeddingDim | quote }}
+  LLM_ROUTING_STRATEGY: {{ .Values.env.llmRoutingStrategy | quote }}
+  LLM_ALLOWED_FAILS: {{ .Values.env.llmAllowedFails | quote }}
+  LLM_COOLDOWN_SECONDS: {{ .Values.env.llmCooldownSeconds | quote }}
+  OLLAMA_AUTO_SETUP: {{ .Values.env.ollamaAutoSetup | quote }}
+  POLL_INTERVAL_SECONDS: {{ .Values.env.pollIntervalSeconds | quote }}
+  MAX_CONCURRENT_INVOICES: {{ .Values.env.maxConcurrentInvoices | quote }}
+  LOG_LEVEL: {{ .Values.env.logLevel | quote }}
+  LOG_COLLECTOR_ENABLED: {{ .Values.env.logCollectorEnabled | quote }}
+  METRICS_ENABLED: {{ .Values.env.metricsEnabled | quote }}
+  MCP_ENABLED: {{ .Values.env.mcpEnabled | quote }}
+  MCP_FALLBACK_LOCAL: {{ .Values.env.mcpFallbackLocal | quote }}
+  A2A_ENABLED: {{ .Values.env.a2aEnabled | quote }}
+  A2A_VALIDATION_ENABLED: {{ .Values.env.a2aValidationEnabled | quote }}
+  A2A_RAG_ENABLED: {{ .Values.env.a2aRagEnabled | quote }}
+  A2A_FALLBACK_LOCAL: {{ .Values.env.a2aFallbackLocal | quote }}
+  A2A_SERVE_AGENTS: {{ .Values.env.a2aServeAgents | quote }}
+  A2A_AUTH_MODE: {{ .Values.env.a2aAuthMode | quote }}
+  GUARDRAILS_ENABLED: {{ .Values.env.guardrailsEnabled | quote }}
+  LANGFUSE_ENABLED: {{ .Values.env.langfuseEnabled | quote }}
+  LANGFUSE_BASE_URL: {{ .Values.env.langfuseBaseUrl | quote }}
+  LANGFUSE_ENVIRONMENT: {{ .Values.env.langfuseEnvironment | quote }}
+  LANGFUSE_CAPTURE_CONTENT: {{ .Values.env.langfuseCaptureContent | quote }}
+  DB_POOL_MIN: {{ .Values.env.dbPoolMin | quote }}
+  DB_POOL_MAX: {{ .Values.env.dbPoolMax | quote }}

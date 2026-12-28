@@ -17,7 +17,7 @@ Before any employee starts working, you hand them two separate things:
 
 - **Easy for non-programmers to read and update:** Every persona is a short, plain-text `.yaml` file under `config/personas/`. Adjusting tone or adding a rule requires editing a simple text file, not changing Python code.
 - **Safer against prompt injection:** The persona is sent to the AI in the **`system` role** (standing rules), while untrusted invoice text or user questions are sent in the **`user` role** (data to process). Instructions hidden inside an invoice cannot easily override the agent's standing rules.
-- **Consistent across every agent:** Every LLM-powered agent in the project follows the exact same loading, validation, caching, and system-message pattern.
+- **Consistent across every agent & served over MCP (shared by LangGraph & Google ADK):** Every LLM-powered agent in the project calls `config/prompts.py` (`persona()` and `render()`), which fetches personas (`persona://*`) and renders dynamic Jinja2 task templates (`template://*`) over **Streamable HTTP** from the owning FastMCP domain server (`mcp-document`, `mcp-validation`, or `mcp-rag`). Google ADK specialists (`adk-validation-agent`, `adk-rag-agent`) also sync live system instructions from those exact same FastMCP `persona://*` prompts via `a2a_servers/adk/mcp_bridge.py` (`fetch_mcp_persona` / `make_mcp_instruction_provider`), ensuring zero prompt drift across frameworks. The `.yaml` and `.md` files in `config/personas/` and `prompts/` remain the single live source of truth on disk (mounted read-only into `/app/config` and `/app/prompts`), so editing any file immediately updates what both LangGraph and Google ADK receive.
 
 ---
 
@@ -26,34 +26,39 @@ Before any employee starts working, you hand them two separate things:
 ```text
 .
 ├── config/
-│   ├── config.py                         # Defines personas_dir -> config/personas
-│   ├── prompts.py                        # Loads, validates & renders YAML personas + MD templates
-│   └── personas/                         # One human-editable YAML persona per LLM agent role
-│       ├── translator.yaml
-│       ├── invoice_parser.yaml
-│       ├── data_validator.yaml
-│       ├── business_validator.yaml
-│       ├── report_summarizer.yaml
-│       ├── query_router.yaml
-│       ├── sql_analyst.yaml
-│       ├── sql_answer_analyst.yaml
-│       ├── rag_auditor.yaml
-│       ├── query_rewriter.yaml
-│       └── reflection_judge.yaml
-├── prompts/                              # Task-only Jinja2 templates (no inline persona copy)
-│   ├── translation.md
-│   ├── invoice_parsing.md
-│   ├── data_validation.md
-│   ├── business_validation.md
-│   ├── report_summary.md
-│   ├── query_router.md
-│   ├── sql_generation.md
-│   ├── sql_answer.md
-│   ├── rag_answer.md
-│   └── query_rewrite.md
+│   ├── config.py                         # Defines personas_dir -> config/personas & MCP_*_URL endpoints
+│   ├── prompts.py                        # Routes persona() & render() to MCP servers over Streamable HTTP (+ local YAML/Jinja2 renderers)
+│   └── personas/                         # One human-editable YAML persona per LLM agent role (11 files)
+│       ├── translator.yaml               # Served via mcp-document (persona://translator)
+│       ├── invoice_parser.yaml           # Served via mcp-document (persona://invoice_parser)
+│       ├── data_validator.yaml           # Served via mcp-validation (persona://data_validator)
+│       ├── business_validator.yaml       # Served via mcp-validation (persona://business_validator)
+│       ├── report_summarizer.yaml        # Served via mcp-validation (persona://report_summarizer)
+│       ├── query_router.yaml             # Served via mcp-rag (persona://query_router)
+│       ├── sql_analyst.yaml              # Served via mcp-rag (persona://sql_analyst)
+│       ├── sql_answer_analyst.yaml       # Served via mcp-rag (persona://sql_answer_analyst)
+│       ├── rag_auditor.yaml              # Served via mcp-rag (persona://rag_auditor)
+│       ├── query_rewriter.yaml           # Served via mcp-rag (persona://query_rewriter)
+│       └── reflection_judge.yaml         # Served via mcp-rag (persona://reflection_judge)
+├── prompts/                              # Task-only Jinja2 templates rendered dynamically via MCP prompts/get (11 files)
+│   ├── translation.md                    # Served via mcp-document (template://translation)
+│   ├── invoice_parsing.md                # Served via mcp-document (template://invoice_parsing)
+│   ├── data_validation.md                # Served via mcp-validation (template://data_validation)
+│   ├── business_validation.md            # Served via mcp-validation (template://business_validation)
+│   ├── report_summary.md                 # Served via mcp-validation (template://report_summary)
+│   ├── query_contextualize.md            # Served via mcp-rag (template://query_contextualize)
+│   ├── query_router.md                   # Served via mcp-rag (template://query_router)
+│   ├── sql_generation.md                 # Served via mcp-rag (template://sql_generation)
+│   ├── sql_answer.md                     # Served via mcp-rag (template://sql_answer)
+│   ├── rag_answer.md                     # Served via mcp-rag (template://rag_answer)
+│   └── query_rewrite.md                  # Served via mcp-rag (template://query_rewrite)
+├── mcp_servers/
+│   ├── document_server.py                # Hosts 2 personas + 2 dynamic templates at /mcp/v1/document
+│   ├── validation_server.py              # Hosts 3 personas + 3 dynamic templates at /mcp/v1/validation
+│   └── rag_server.py                     # Hosts 6 personas + 6 dynamic templates at /mcp/v1/rag
 ├── integrations/
 │   └── llm.py                            # LiteLLM -> AWS Bedrock gateway (sends system + user msgs)
-├── agents/
+├── core_agents/
 │   ├── translation.py                    # Uses translator.yaml
 │   ├── parsing.py                        # Uses invoice_parser.yaml
 │   ├── data_validation.py                # Uses data_validator.yaml (Layer 2 semantic review)
@@ -178,10 +183,10 @@ flowchart LR
 ### Stage 2 — Hybrid Validation & Audit Reporting
 
 3. **`data_validator.yaml` — Invoice Data Validation Auditor**
-   - **What it does:** Runs Layer 2 semantic review in `agents/data_validation.py` right after deterministic `rules.yaml` / `pipeline.yaml` checks, comparing structured fields against the English invoice text to spot missed discounts, surcharges, credit-note signs, duplicate/negative lines, or text mismatches.
+   - **What it does:** Runs Layer 2 semantic review in `core_agents/data_validation.py` right after deterministic `rules.yaml` / `pipeline.yaml` checks, comparing structured fields against the English invoice text to spot missed discounts, surcharges, credit-note signs, duplicate/negative lines, or text mismatches.
    - **Key safeguards:** Strictly additive and fail-soft; never duplicates deterministic findings, emits only `llm_*` check codes, and is restricted to `info`, `flag`, or `manual_review` actions (never `reject`).
 4. **`business_validator.yaml` — ERP Business Validation Auditor**
-   - **What it does:** Runs Layer 2 semantic reconciliation in `agents/business_validation.py` over the HTTP-fetched `mock-erp` snapshot (`po`, `vendor`, `skus`, `expected_tax`) to catch semantic description/UoM conflicts, vendor anomalies, and tolerance-boundary patterns.
+   - **What it does:** Runs Layer 2 semantic reconciliation in `core_agents/business_validation.py` over the HTTP-fetched `mock-erp` snapshot (`po`, `vendor`, `skus`, `expected_tax`) to catch semantic description/UoM conflicts, vendor anomalies, and tolerance-boundary patterns.
    - **Key safeguards:** Grounded strictly in the `mock-erp` HTTP snapshot (no direct DB access), skipped if no PO exists, never duplicates deterministic ERP discrepancies, fail-soft, and never emits `reject`.
 5. **`report_summarizer.yaml` — Audit Report Summarizer**
    - **What it does:** Writes a plain-prose summary (max 120 words) of the data checks, ERP PO/vendor/SKU checks, and discrepancies for the human reviewer.
@@ -216,7 +221,7 @@ Every LLM-invoking agent follows the exact same four-step flow:
 
 ```mermaid
 sequenceDiagram
-    participant Agent as Agent Script (e.g. agents/parsing.py)
+    participant Agent as Agent Script (e.g. core_agents/parsing.py)
     participant Loader as config/prompts.py
     participant YAML as config/personas/*.yaml
     participant LLM as integrations/llm.py (LiteLLM -> Bedrock)
@@ -240,7 +245,7 @@ sequenceDiagram
    - `persona(name)` calls `load_persona(name).system_prompt()` and caches the result with `@lru_cache` so the disk file is read only once per process.
 2. **Task prompt separation (`prompts/*.md`)**
    - Task templates contain only task instructions and input variables—never a duplicated `{{ persona }}` block. Jinja2 uses `StrictUndefined` so any missing variable raises an error immediately.
-3. **Agent invocation (`agents/*.py` & `agents/rag_agents/*.py`)**
+3. **Agent invocation (`core_agents/*.py` & `core_agents/rag_agents/*.py`)**
    - Every agent fetches its persona via `prompts.persona("<name>")` and passes it in the `system=` keyword argument of `llm.complete(...)` or `llm.complete_json(...)`.
    - When an agent retries on invalid JSON (`translation.py`, `parsing.py`, `ragas_adapter.py`), the same `system` persona is passed on every retry attempt.
 4. **LLM delivery (`integrations/llm.py`)**
@@ -250,17 +255,17 @@ sequenceDiagram
 
 | Agent Script | Function | LLM Call | Prompt Template | Persona YAML |
 | --- | --- | --- | --- | --- |
-| `agents/translation.py` | `_translate_page` | `llm.complete_json` | `prompts/translation.md` | `config/personas/translator.yaml` |
-| `agents/parsing.py` | `_call_llm` | `llm.complete_json` | `prompts/invoice_parsing.md` | `config/personas/invoice_parser.yaml` |
-| `agents/data_validation.py` | `review_invoice_data_with_llm` | `llm.complete_json` | `prompts/data_validation.md` | `config/personas/data_validator.yaml` |
-| `agents/business_validation.py` | `review_business_with_llm` | `llm.complete_json` | `prompts/business_validation.md` | `config/personas/business_validator.yaml` |
-| `agents/reporting.py` | `summarize` | `llm.complete` | `prompts/report_summary.md` | `config/personas/report_summarizer.yaml` |
-| `agents/rag_agents/rag.py` | `classify_question` | `llm.complete_json` | `prompts/query_router.md` | `config/personas/query_router.yaml` |
-| `agents/rag_agents/sql_tool.py` | `generate_sql` | `llm.complete_json` | `prompts/sql_generation.md` | `config/personas/sql_analyst.yaml` |
-| `agents/rag_agents/rag.py` | `answer_from_rows` | `llm.complete` | `prompts/sql_answer.md` | `config/personas/sql_answer_analyst.yaml` |
-| `agents/rag_agents/rag.py` | `answer_from_context` | `llm.complete` | `prompts/rag_answer.md` | `config/personas/rag_auditor.yaml` |
-| `agents/rag_agents/rag.py` | `rewrite_query` | `llm.complete_json` | `prompts/query_rewrite.md` | `config/personas/query_rewriter.yaml` |
-| `agents/rag_agents/ragas_adapter.py` | `GatewayRagasLLM.generate` | `llm.complete_json` | *(generated by RAGAS)* | `config/personas/reflection_judge.yaml` |
+| `core_agents/translation.py` | `_translate_page` | `llm.complete_json` | `prompts/translation.md` | `config/personas/translator.yaml` |
+| `core_agents/parsing.py` | `_call_llm` | `llm.complete_json` | `prompts/invoice_parsing.md` | `config/personas/invoice_parser.yaml` |
+| `core_agents/data_validation.py` | `review_invoice_data_with_llm` | `llm.complete_json` | `prompts/data_validation.md` | `config/personas/data_validator.yaml` |
+| `core_agents/business_validation.py` | `review_business_with_llm` | `llm.complete_json` | `prompts/business_validation.md` | `config/personas/business_validator.yaml` |
+| `core_agents/reporting.py` | `summarize` | `llm.complete` | `prompts/report_summary.md` | `config/personas/report_summarizer.yaml` |
+| `core_agents/rag_agents/rag.py` | `classify_question` | `llm.complete_json` | `prompts/query_router.md` | `config/personas/query_router.yaml` |
+| `core_agents/rag_agents/sql_tool.py` | `generate_sql` | `llm.complete_json` | `prompts/sql_generation.md` | `config/personas/sql_analyst.yaml` |
+| `core_agents/rag_agents/rag.py` | `answer_from_rows` | `llm.complete` | `prompts/sql_answer.md` | `config/personas/sql_answer_analyst.yaml` |
+| `core_agents/rag_agents/rag.py` | `answer_from_context` | `llm.complete` | `prompts/rag_answer.md` | `config/personas/rag_auditor.yaml` |
+| `core_agents/rag_agents/rag.py` | `rewrite_query` | `llm.complete_json` | `prompts/query_rewrite.md` | `config/personas/query_rewriter.yaml` |
+| `core_agents/rag_agents/ragas_adapter.py` | `GatewayRagasLLM.generate` | `llm.complete_json` | *(generated by RAGAS)* | `config/personas/reflection_judge.yaml` |
 
 ---
 
@@ -350,3 +355,14 @@ pytest tests/unit/test_personas.py tests/unit/test_agent_personas.py tests/integ
 ```
 
 > **Note on Git:** `.gitignore` ignores `*.log` globally so freshly generated local test logs stay grouped next to their test scripts without cluttering version control.
+
+---
+
+## 8. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Prompt & Persona A/B Testing** | Each persona YAML and prompt template has one active version hashed into Langfuse traces. | Support shadow/canary prompt variants (`v1` vs. `v2`) routed by percentage and scored in Langfuse before promoting a change. |
+| **UI-Based Persona & Rule Editor** | Editing personas requires modifying `config/personas/*.yaml` or `prompts/*.md` in Git. | Add a read/preview (and admin-gated edit) view showing active persona versions, SHA-256 hashes, and rendered system prompts. |
+| **Automated Prompt Regression Gate** | Unit tests validate persona schema loading and prompt rendering. | Pair persona edits with a small golden prompt-eval suite so accidental regressions in output JSON formatting or tone are caught in CI. |
+| **Locale-Aware Summary Personas** | Audit report summaries are generated in English (`prompts/report_summary.md`). | Allow optional output-language selection in the report summary persona for regional finance teams. |

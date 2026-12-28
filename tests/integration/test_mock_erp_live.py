@@ -2,7 +2,7 @@
 
 Tests the real containerized mock-erp FastAPI service (port 8001 -> 8000) backed
 by live PostgreSQL `erp` schema, PLUS real integrations/erp_client.py and
-agents/business_validation.py talking to it over HTTP:
+core_agents/business_validation.py talking to it over HTTP:
   1. GET /health -> 200 ok (connected to live Postgres `erp` schema).
   2. GET /pos, GET /vendors, GET /skus match data/ERP_mockdata/*.json.
   3. GET /po/{po_number} exact + case/space-insensitive + 404 unknown.
@@ -22,8 +22,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from agents.business_validation import enrich_from_po, validate_against_erp
-from agents.domain import Action, ExtractedInvoice
+from core_agents.business_validation import enrich_from_po, validate_against_erp
+from core_agents.domain import Action, ExtractedInvoice
 from config.rules import load_pipeline, load_rules
 from integrations.erp_client import ErpClient
 from tests.conftest import CLEAN_INVOICE
@@ -38,6 +38,7 @@ ERP_URL = "http://127.0.0.1:8001"
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture live mock-erp test and ERP client logs into a grouped log file."""
     with capture_logs_to(__file__, logger_names=("test_mock_erp_live", "integrations.erp_client")) as path:
         log.info("=== START: Live Mock-ERP Container Integration Tests ===")
         yield path
@@ -46,12 +47,14 @@ def _grouped_log():
 
 @pytest.fixture(scope="module")
 def live_erp_url() -> str:
+    """Return the live mock-erp base URL, or skip if port 8001 is not open."""
     if not port_open("127.0.0.1", 8001):
         pytest.skip("mock-erp container is not listening on 127.0.0.1:8001")
     return ERP_URL
 
 
 def test_live_mock_erp_health_and_seed_collections(live_erp_url: str):
+    """Verify mock-erp /health and confirm /pos, /vendors, /skus match seed JSON counts."""
     log.info("--- [1/4] Live mock-erp /health, /pos, /vendors, /skus match ERP_mockdata JSON ---")
     r_h = httpx.get(f"{live_erp_url}/health", timeout=5.0)
     assert r_h.status_code == 200 and r_h.json() == {"status": "ok", "postgres": True}
@@ -72,6 +75,7 @@ def test_live_mock_erp_health_and_seed_collections(live_erp_url: str):
 
 
 def test_live_mock_erp_po_vendor_sku_lookups_and_404s(live_erp_url: str):
+    """Verify case/space-insensitive PO, vendor, and SKU lookups plus 404 on unknown IDs."""
     log.info("--- [2/4] Live mock-erp /po/{po}, /vendor/{vid}, /sku/{code} lookups & 404s ---")
     for variant in ("PO-1004", "po-1004", "PO 1004"):
         r = httpx.get(f"{live_erp_url}/po/{variant}", timeout=5.0)
@@ -89,6 +93,7 @@ def test_live_mock_erp_po_vendor_sku_lookups_and_404s(live_erp_url: str):
 
 
 def test_live_erp_client_against_container(live_erp_url: str):
+    """Verify ErpClient health, PO, vendor, SKU, and missing-PO calls against mock-erp."""
     log.info("--- [3/4] Real integrations/erp_client.py ErpClient calling live mock-erp ---")
     with ErpClient(base_url=live_erp_url, timeout=5.0) as client:
         assert client.health() is True
@@ -106,6 +111,10 @@ def test_live_erp_client_against_container(live_erp_url: str):
 
 
 def test_business_validation_against_live_mock_erp(live_erp_url: str):
+    """Verify enrich_from_po and validate_against_erp against live mock-erp data.
+
+    Exercises clean match, +10% price mismatch, wrong currency, and unknown PO scenarios.
+    """
     log.info("--- [4/4] Business Validation Agent running against live mock-erp HTTP API ---")
     rules, pipe = load_rules(), load_pipeline()
     with ErpClient(base_url=live_erp_url, timeout=5.0) as erp:

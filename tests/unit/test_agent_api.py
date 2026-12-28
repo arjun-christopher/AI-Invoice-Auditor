@@ -27,8 +27,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from agents import reporting
-from agents.domain import Recommendation
+from core_agents import reporting
+from core_agents.domain import Recommendation
 from api.routes import health as health_mod
 from api.routes import routes as routes_mod
 from config.config import get_settings
@@ -48,6 +48,7 @@ INV_UUID = "11111111-2222-3333-4444-555555555555"
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture API test, route, and health logs into a module-level log file."""
     with capture_logs_to(
         __file__,
         logger_names=("test_agent_api", "api.routes.routes", "api.routes.health"),
@@ -59,7 +60,11 @@ def _grouped_log():
 
 @pytest.fixture
 def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """TestClient mounted directly on api.routes.routes.router (no DB lifespan)."""
+    """Build a FastAPI TestClient on routes_mod.router with isolated tmp_path dirs.
+
+    Redirects incoming, processed, failed, metadata, and reports settings directories
+    into tmp_path and attaches a stub monitor on app.state. Yields (client, app, settings).
+    """
     s = get_settings()
     for attr in ("INCOMING_DIR", "PROCESSED_DIR", "FAILED_DIR", "METADATA_DIR", "REPORTS_DIR"):
         d = tmp_path / attr.lower()
@@ -74,6 +79,12 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_health_live_ready_and_wait_for_dependencies_fail_fast(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify /health/live, /health degraded states, and startup dependency timeout.
+
+    Checks 200 responses when dependencies and monitor are healthy, 503 responses when
+    a dependency or monitor thread fails, and RuntimeError on wait_for_dependencies()
+    timeout using a monkeypatched monotonic clock.
+    """
     log.info("--- [1/9] GET /health/live, GET /health (200 vs 503), and wait_for_dependencies fail-fast ---")
     client, app, s = api_client
 
@@ -108,6 +119,11 @@ def test_health_live_ready_and_wait_for_dependencies_fail_fast(api_client, monke
 
 
 def test_scan_list_and_get_invoice_endpoints(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify manual scan, filtered invoice listing, and invoice detail lookup routes.
+
+    Tests POST /invoices/scan with active vs disabled monitor (200 vs 409), GET /invoices
+    query filter forwarding, and GET /invoices/{id} 200, 404, and 422 UUID validation.
+    """
     log.info("--- [2/9] POST /invoices/scan, GET /invoices, GET /invoices/{id} ---")
     client, app, _ = api_client
 
@@ -128,6 +144,11 @@ def test_scan_list_and_get_invoice_endpoints(api_client, monkeypatch: pytest.Mon
 
 
 def test_review_decision_and_revalidate_endpoints(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify HITL review retrieval, decision submission, and revalidation endpoints.
+
+    Stubs runner methods to test 200 success paths, 404 missing reviews, 422 schema
+    rejection when corrections accompany an approve action, and 409 lock/state conflicts.
+    """
     log.info("--- [3/9] GET /review, POST /decision, POST /revalidate (200, 404, 409, 422) ---")
     client, _, _ = api_client
     run_res = {"invoice_id": INV_UUID, "thread_id": f"inv-{INV_UUID}", "status": "approved",
@@ -163,6 +184,12 @@ def test_review_decision_and_revalidate_endpoints(api_client, monkeypatch: pytes
 
 
 def test_html_and_json_report_delivery_and_path_traversal_guard(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify report listing, HTML/JSON/PDF delivery, and path-traversal blocking.
+
+    Writes real version-1 JSON and HTML report files under REPORTS_DIR, confirms all
+    three format downloads plus 404 on unknown versions, and verifies that a report path
+    escaping REPORTS_DIR is rejected with 404.
+    """
     log.info("--- [4/9] Report delivery: GET /reports/{v}?format=html|json & path-traversal protection ---")
     client, _, s = api_client
 
@@ -213,6 +240,12 @@ def test_html_and_json_report_delivery_and_path_traversal_guard(api_client, monk
 
 
 def test_file_download_and_page_image_endpoints(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify raw file downloads and per-page PNG rendering across document types.
+
+    Creates sample PDF, PNG, DOCX, and TXT files in PROCESSED_DIR, switches the stubbed
+    repository record between them, and asserts raw downloads, X-Page-Count headers,
+    and 404 responses for out-of-range pages or non-renderable formats.
+    """
     log.info("--- [5/9] GET /invoices/{id}/file and GET /invoices/{id}/pages/{n} (PDF, PNG, DOCX) ---")
     client, _, s = api_client
 
@@ -222,11 +255,14 @@ def test_file_download_and_page_image_endpoints(api_client, monkeypatch: pytest.
     Image.new("RGB", (120, 80), "white").save(png_path, format="PNG")
     docx_path = s.PROCESSED_DIR / "word.docx"
     docx_path.write_bytes(b"PK-dummy-docx")
+    txt_path = s.PROCESSED_DIR / "note.txt"
+    txt_path.write_text("Invoice No: INV-2025-01\nTotal: $100.00\n", encoding="utf-8")
 
     info_map = {
         "pdf": {"file_name": "doc.pdf", "file_path": str(pdf_path), "file_type": "pdf"},
         "png": {"file_name": "scan.png", "file_path": str(png_path), "file_type": "png"},
         "docx": {"file_name": "word.docx", "file_path": str(docx_path), "file_type": "docx"},
+        "txt": {"file_name": "note.txt", "file_path": str(txt_path), "file_type": "txt"},
     }
     current = {"kind": "pdf"}
     monkeypatch.setattr(repo_mod, "get_file_info", lambda iid: info_map[current["kind"]] if iid == INV_UUID else None)
@@ -246,10 +282,21 @@ def test_file_download_and_page_image_endpoints(api_client, monkeypatch: pytest.
 
     current["kind"] = "docx"
     assert client.get(f"/invoices/{INV_UUID}/pages/1").status_code == 404
-    log.info("PASS [5/9]: Original file download and PDF/PNG/DOCX page rendering endpoints verified")
+
+    current["kind"] = "txt"
+    r_txt_dl = client.get(f"/invoices/{INV_UUID}/file")
+    assert r_txt_dl.status_code == 200 and b"INV-2025-01" in r_txt_dl.content
+    assert client.get(f"/invoices/{INV_UUID}/pages/1").status_code == 404
+    log.info("PASS [5/9]: Original file download and PDF/PNG/DOCX/TXT page rendering endpoints verified")
 
 
 def test_upload_sanitization_collision_rename_and_validation(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify POST /upload filename sanitization, collision renaming, and 422 guards.
+
+    Confirms traversal segments and unsafe characters are stripped, duplicate uploads
+    receive unique suffixes, JSON/TXT files are accepted, and disallowed extensions,
+    empty bodies, and payloads over MAX_FILE_SIZE_MB return 422.
+    """
     log.info("--- [6/9] POST /upload sanitization, collision suffixing, and 422 guards ---")
     client, _, s = api_client
 
@@ -264,20 +311,29 @@ def test_upload_sanitization_collision_rename_and_validation(api_client, monkeyp
     name2 = r2.json()["stored_as"]
     assert r2.status_code == 200 and name2 != name1 and (s.INCOMING_DIR / name2).exists()
 
-    # Metadata .json accepted
+    # Metadata .json and plain text .txt accepted
     r_meta = client.post("/upload", params={"filename": "email.json"}, content=b'{"attachments":["a.pdf"]}')
     assert r_meta.status_code == 200
+    r_txt = client.post("/upload", params={"filename": "invoice.txt"}, content=b"Invoice No: INV-1\nTotal: $10.00")
+    assert r_txt.status_code == 200 and r_txt.json()["stored_as"] == "invoice.txt"
 
     # Rejected cases -> 422: bad extension, empty payload, oversized payload
     assert client.post("/upload", params={"filename": "shell.sh"}, content=b"echo hi").status_code == 422
     assert client.post("/upload", params={"filename": "empty.pdf"}, content=b"").status_code == 422
+    assert client.post("/upload", params={"filename": "empty.txt"}, content=b"").status_code == 422
     monkeypatch.setattr(s, "MAX_FILE_SIZE_MB", 1)
     assert client.post("/upload", params={"filename": "big.pdf"}, content=b"x" * (1024 * 1024 + 1)).status_code == 422
+    assert client.post("/upload", params={"filename": "big.txt"}, content=b"x" * (1024 * 1024 + 1)).status_code == 422
     log.info("  stored_1=%s | stored_2=%s | 422 guards passed", name1, name2)
     log.info("PASS [6/9]: Upload sanitization, collision protection, and size/type validation verified")
 
 
 def test_query_endpoint(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify POST /query delegates to runner.ask and validates invoice_id format.
+
+    Confirms a valid query returns the stubbed QueryResponse fields and an invalid UUID
+    invoice_id triggers a 422 validation error.
+    """
     log.info("--- [7/9] POST /query delegates to runner.ask and validates QueryRequest/QueryResponse ---")
     client, _, _ = api_client
     monkeypatch.setattr(
@@ -301,6 +357,11 @@ def test_query_endpoint(api_client, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_admin_reindex_and_index_stats(api_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify POST /admin/reindex (bulk and single) and GET /admin/index-stats.
+
+    Stubs repository listing, runner.reindex outcomes (one success and one failure), and
+    vector_store.count_points to assert request, indexed, failed, and point counts.
+    """
     log.info("--- [8/9] POST /admin/reindex (single & full rebuild) and GET /admin/index-stats ---")
     client, _, _ = api_client
     monkeypatch.setattr(repo_mod, "list_indexable_invoice_ids", lambda: [INV_UUID, "22222222-2222-2222-2222-222222222222"])
@@ -323,11 +384,17 @@ def test_admin_reindex_and_index_stats(api_client, monkeypatch: pytest.MonkeyPat
 
 
 def test_health_check_dependencies_aggregates_all_four_services(monkeypatch: pytest.MonkeyPatch):
+    """Verify check_dependencies() aggregates probe status across all backend services.
+
+    Stubs Postgres, Redis, Qdrant, and ErpClient probes (with Redis down) and confirms
+    the returned status dictionary matches expected booleans plus optional MCP/A2A keys.
+    """
     log.info("--- [9/9] check_dependencies() probes postgres, qdrant, redis, and mock_erp ---")
     monkeypatch.setattr(health_mod.pool, "ping", lambda: True)
     monkeypatch.setattr(health_mod.cache, "ping", lambda: False)
     monkeypatch.setattr(health_mod.vector_store, "get_client", lambda: SimpleNamespace(get_collections=lambda: []))
 
+    # Minimal context-manager stub matching ErpClient's `with ErpClient() as erp:` usage
     class StubErpClient:
         def __enter__(self):
             return self
@@ -341,5 +408,10 @@ def test_health_check_dependencies_aggregates_all_four_services(monkeypatch: pyt
     monkeypatch.setattr(health_mod, "ErpClient", StubErpClient)
     deps = health_mod.check_dependencies()
     log.info("  dependency probe result: %s", deps)
-    assert deps == {"postgres": True, "qdrant": True, "redis": False, "mock_erp": True}
-    log.info("PASS [9/9]: Dependency health aggregator verified across all 4 services")
+    expected = {"postgres": True, "qdrant": True, "redis": False, "mock_erp": True}
+    if health_mod.get_settings().MCP_ENABLED:
+        expected["mcp"] = True
+    if health_mod.get_settings().A2A_ENABLED:
+        expected["a2a"] = True
+    assert deps == expected
+    log.info("PASS [9/9]: Dependency health aggregator verified across all 4 services + FastMCP + A2A")

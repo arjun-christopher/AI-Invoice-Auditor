@@ -1,6 +1,6 @@
-# Invoice Extraction Agent Guide (PDF, DOCX, PNG & OCR)
+# Invoice Extraction Agent Guide (PDF, DOCX, PNG, TXT & OCR)
 
-> **Audience:** Written for anyone—including non-technical reviewers and engineers. It explains how the system reads raw text out of every invoice format (digital PDFs, scanned PDFs, mixed PDFs, Word `.docx` documents with tables, and scanned `.png` images), how Tesseract OCR confidence protects against blurry scans, and why saving the full raw text once in PostgreSQL eliminates expensive re-OCR forever.
+> **Audience:** Written for anyone—including non-technical reviewers and engineers. It explains how the system reads raw text out of every invoice format (digital PDFs, scanned PDFs, mixed PDFs, Word `.docx` documents with tables, scanned `.png` images, and plain `.txt` files), how Tesseract OCR confidence protects against blurry scans, and why saving the full raw text once in PostgreSQL eliminates expensive re-OCR forever.
 
 ---
 
@@ -12,12 +12,14 @@ Suppliers send invoices in every format imaginable:
 - **Mixed PDFs:** Page 1 is a digital cover summary, while Page 2 is a scanned delivery receipt.
 - **Word Documents (`.docx`):** Text lives partly in paragraphs and partly inside tables (often with merged header cells or columns where `unit_price` and `line_total` happen to be the same number).
 - **Scanned Images (`.png`):** Photos or screenshots of paper invoices.
+- **Plain Text Files (`.txt`):** UTF-8 (with or without BOM), UTF-16, or Windows-1252 text invoices (up to the same `MAX_FILE_SIZE_MB` size threshold as all other formats).
 
-The **Extraction Agent** (`agents/extraction.py`) does **not** use an LLM at all—it uses fast, deterministic document parsers and **Tesseract OCR** to extract the exact raw text:
+The **Extraction Agent** (`core_agents/extraction.py`) uses fast, deterministic document parsers (`pdfplumber`, `python-docx`) and **Tesseract OCR** first, with an optional fail-soft **AWS Bedrock multimodal vision fallback** (`LLM_VISION_MODEL`, e.g., Amazon Nova 2 Lite) when a scan is blurry or unreadable:
 1. **Checks PDFs page by page:** Uses fast direct text extraction (`pdfplumber`) on every digital page, and falls back to 300 DPI rendering + Tesseract OCR *only* on scanned pages.
-2. **Handles multilingual scans out of the box:** Because we do not yet know the invoice's language before reading it, OCR runs with every installed language pack combined (`eng+deu+fra+spa`).
-3. **Measures scan clarity (`ocr_confidence`):** Computes the mean word-level confidence (`0–100`) from Tesseract. If a scan is blurry (`< 60`), Data Validation automatically flags `low_ocr_confidence` so a human double-checks the numbers against the original image.
-4. **Saves the complete raw text permanently:** Storing the full raw extracted text in `audit.invoice_audit.raw_text` means any disputed audit can show *exactly* what the system read, and the Qdrant RAG index can be rebuilt later without re-OCR'ing a single file.
+2. **Handles multilingual scans out of the box:** Because we do not yet know the invoice's language before reading it, OCR runs with every installed language pack combined (`eng+deu+fra+ita+nld+spa`).
+3. **Multimodal Vision Rescue (`vision_ocr_image`):** When `LLM_VISION_MODEL` is configured and `ocr.vision_fallback_enabled: true` (`config/pipeline.yaml`), any non-blank scanned PDF page or PNG whose Tesseract confidence falls below `ocr.min_confidence` (`60`) or returns empty text is resized (`ocr.vision_max_image_dim: 1600`) and transcribed verbatim in its original language via `integrations/llm.py:complete_vision()` (`method = "bedrock-vision"` or `"pdfplumber+vision"`). Solid/blank pages skip the vision LLM automatically, and vision failures degrade cleanly back to Tesseract.
+4. **Measures scan clarity (`ocr_confidence`):** Computes the mean word-level confidence (`0–100`) from Tesseract. If a scan stays blurry (`< 60`) without vision rescue, Data Validation automatically flags `low_ocr_confidence` so a human double-checks the numbers against the original image.
+5. **Saves the complete raw text permanently:** Storing the full raw extracted text in `audit.invoice_audit.raw_text` means any disputed audit can show *exactly* what the system read, and the Qdrant RAG index can be rebuilt later without re-OCR'ing a single file.
 
 ---
 
@@ -25,12 +27,12 @@ The **Extraction Agent** (`agents/extraction.py`) does **not** use an LLM at all
 
 ```text
 .
-├── agents/
-│   ├── Dockerfile                  # Installs tesseract-ocr, poppler-utils, and tesseract-ocr-{eng,spa,deu,fra}
-│   └── extraction.py               # extract_pdf, extract_docx, extract_image, ocr_image, ocr_languages, ExtractionError
+├── core_agents/
+│   ├── Dockerfile                  # Installs tesseract-ocr, poppler-utils, and tesseract-ocr-{eng,spa,deu,fra,ita,nld}
+│   └── extraction.py               # extract_pdf, extract_docx, extract_image, extract_text, ocr_image, ocr_languages, ExtractionError
 ├── workflows/
 │   └── ingestion/
-│       ├── graph.py                # Routes FileType.PDF / DOCX / PNG to extract_pdf / extract_docx / extract_image
+│       ├── graph.py                # Routes FileType.PDF / DOCX / PNG / TXT to extract_pdf / extract_docx / extract_image / extract_text
 │       └── nodes.py                # _extraction_update writes raw_text, extraction_method, ocr_confidence, page_count
 ├── config/
 │   └── pipeline.yaml               # ocr.min_confidence: 60 (triggers low_ocr_confidence flag)
@@ -60,12 +62,14 @@ flowchart TD
     BODY --> PARA["Paragraph -> strip & append"]
     BODY --> TBL["Table row -> dedup merged cells via id(cell._tc)\nKeep equal adjacent cells -> tab-join ('\\t')"]
 
-    TYPE -->|".png"| IMG["PIL.Image.open -> .convert('L') grayscale\nTesseract OCR (eng+deu+fra+spa)\nmethod='tesseract', page_count=1"]
+    TYPE -->|".png"| IMG["PIL.Image.open -> .convert('L') grayscale\nTesseract OCR (eng+deu+fra+ita+nld+spa)\nmethod='tesseract', page_count=1"]
+
+    TYPE -->|".txt"| TXT["Decode UTF-8 / UTF-16 / cp1252\nReject binary NUL bytes & blank text\nmethod='plain-text', page_count=None"]
 ```
 
 ---
 
-## 4. Detailed Script Walkthrough (`agents/extraction.py`)
+## 4. Detailed Script Walkthrough (`core_agents/extraction.py`)
 
 ### Key Constants & Return Shape
 - **`PAGE_SEPARATOR = "\n\f\n"`:** Form-feed separator placed between PDF pages so the downstream translation agent can split and translate page-by-page cleanly without overflowing LLM context windows.
@@ -77,7 +81,7 @@ flowchart TD
 1. **`ocr_languages() -> str` (cached via `@lru_cache`):**
    - Calls `pytesseract.get_languages(config="")` and filters out `osd` (orientation/script metadata).
    - Verifies `"eng"` is installed (raises `ExtractionError` loudly if the container image is missing English Tesseract data).
-   - Sorts packs with `eng` first (`"eng+deu+fra+spa"` inside the `agent` container).
+   - Sorts packs with `eng` first (`"eng+deu+fra+ita+nld+spa"` inside the `agent` container).
 2. **`ocr_image(image: PIL.Image) -> tuple[str, float]`:**
    - Converts the image to 8-bit grayscale (`.convert("L")`) for cleaner thresholding.
    - Runs `pytesseract.image_to_string(image, lang=lang)` for the text and `pytesseract.image_to_data(..., output_type=DICT)` to compute the mean word confidence over every non-whitespace token whose confidence is `>= 0`.
@@ -90,6 +94,8 @@ flowchart TD
    - **Merged cell vs equal adjacent cell trick:** In `python-docx`, a merged cell returns the *same* underlying XML `<w:tc>` object across columns, whereas two separate adjacent cells containing the same value (e.g., `unit_price = 120.00` and `line_total = 120.00` when `qty = 1`) have *different* `id(cell._tc)` values! Deduplicating by `id(cell._tc)` prevents repeating merged headers while never accidentally dropping identical numeric columns.
 5. **`extract_image(path: Path) -> ExtractionResult`:**
    - Opens and force-loads (`img.load()`) with Pillow so truncated/corrupt PNGs fail immediately, runs `ocr_image()`, rejects blank images (`"OCR found no text"`), and returns `method="tesseract", page_count=1`.
+6. **`extract_text(path: Path) -> ExtractionResult`:**
+   - Reads raw bytes, supports UTF-16 (BOM), UTF-8 / UTF-8-SIG, and Windows-1252 fallback, rejects binary files masquerading as `.txt` (`NUL` bytes) and empty/whitespace-only files, normalizes line endings, and returns `method="plain-text", page_count=None`.
 
 ---
 
@@ -100,7 +106,7 @@ flowchart TD
 | Corrupt, truncated, or encrypted PDF | Raises `ExtractionError("cannot read PDF: ...")` → ingestion moves file to `data/failed/` and logs `failed` event. |
 | Blank white scan (PDF or PNG) | Extracted text is empty → raises `ExtractionError("no text found...")`, never feeds empty text to LLM! |
 | Blurry scan with `ocr_confidence = 48.5` | Extraction succeeds so the auditor isn't blocked, and Data Validation flags `low_ocr_confidence` (`< 60`) forcing `manual_review`. |
-| Missing Tesseract language pack (`deu`/`spa`/`fra`) | Prevented at Docker build time (`agents/Dockerfile` installs `TESS_LANGS="eng spa deu fra"` and runs `tesseract --list-langs`), and verified by `test_docker_containerization.py`. |
+| Missing Tesseract language pack (`deu`/`spa`/`fra`/`ita`/`nld`) | Prevented at Docker build time (`core_agents/Dockerfile` installs `TESS_LANGS="eng spa deu fra ita nld"` and runs `tesseract --list-langs`), and verified by `test_docker_containerization.py`. |
 
 ---
 
@@ -108,7 +114,7 @@ flowchart TD
 
 All 8 tests in [tests/unit/test_extraction.py](../../tests/unit/test_extraction.py) synthesize **real valid PDF, DOCX, and PNG files in memory/temp dirs** and execute the real `pdfplumber`, `python-docx`, `Pillow`, and `Tesseract` engines.
 
-- **Test Script:** [tests/unit/test_extraction.py](../../tests/unit/test_extraction.py) (8 tests)
+- **Test Script:** [tests/unit/test_extraction.py](../../tests/unit/test_extraction.py) (10 tests)
 - **Grouped Log:** [tests/unit/test_extraction.log](../../tests/unit/test_extraction.log)
 
 ### Complete Test Coverage Table
@@ -122,6 +128,8 @@ All 8 tests in [tests/unit/test_extraction.py](../../tests/unit/test_extraction.
 | 6 | `test_ocr_languages_prioritizes_eng_and_guards_missing_eng` | Combines `['osd', 'spa', 'deu', 'eng', 'fra']` into `'eng+deu+fra+spa'` and raises `ExtractionError` when `'eng'` is absent. |
 | 7 | `test_extraction_errors_on_corrupt_and_blank_files` | Corrupt PDF, corrupt DOCX, empty DOCX, corrupt PNG, and blank white PNG all raise `ExtractionError`. |
 | 8 | `test_extract_blank_pdf_raises_extraction_error` | Blank white scanned PDF raises `ExtractionError("no text found")`. |
+| 9 | `test_extract_text_encodings_and_error_guards` | Plain `.txt` extraction handles UTF-8 BOM, Windows-1252 (`€`), and UTF-16, while rejecting blank and binary NUL-byte `.txt` files. |
+| 10 | `test_multimodal_bedrock_vision_fallback_and_blank_guard` | Low-confidence PNG/mixed PDF scans automatically invoke Bedrock vision (`method="bedrock-vision"` / `"pdfplumber+vision"`), blank pages skip vision, and vision errors fail soft to Tesseract. |
 
 ### Real Log Excerpt from `tests/unit/test_extraction.log`
 
@@ -149,3 +157,14 @@ All 8 tests in [tests/unit/test_extraction.py](../../tests/unit/test_extraction.
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_extraction.py -v
 ```
+
+---
+
+## 7. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Complex Table & Multi-Column OCR** | Uses `pdfplumber` text/table extraction and Tesseract OCR fallback (6 Latin language packs). | Add an optional layout-aware OCR / Vision-LLM fallback (e.g., Bedrock Nova multimodal or AWS Textract) for skewed scans, handwritten notes, or nested borderless tables. |
+| **Image Preprocessing** | Passes scanned images directly to Pillow + Tesseract. | Add lightweight deskew, contrast normalization, and DPI upscaling before Tesseract to boost OCR confidence on low-quality phone scans. |
+| **Additional File Formats** | Supports `.pdf`, `.docx`, `.png`, and `.txt` invoices. | Add native support for `.jpg`/`.jpeg`/`.tiff` scans and structured e-invoices (`.xml` UBL / Peppol / Factur-X) to bypass OCR completely when available. |
+| **Bounding-Box Provenance** | Extracts page text and OCR confidence without storing field coordinates. | Capture word/line bounding boxes so the Streamlit Document Viewer can highlight extracted fields directly on the invoice page image. |

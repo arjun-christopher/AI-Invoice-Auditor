@@ -26,6 +26,7 @@ graph TD;
 	ingestion\3aextract_pdf(extract_pdf)
 	ingestion\3aextract_docx(extract_docx)
 	ingestion\3aextract_image(extract_image)
+	ingestion\3aextract_text(extract_text)
 	ingestion\3adetect_language(detect_language)
 	ingestion\3atranslate(translate)
 	ingestion\3aparse_structured(parse_structured)
@@ -37,6 +38,7 @@ graph TD;
 	ingestion\3acheck_duplicate -.-> ingestion\3aextract_docx;
 	ingestion\3acheck_duplicate -.-> ingestion\3aextract_image;
 	ingestion\3acheck_duplicate -.-> ingestion\3aextract_pdf;
+	ingestion\3acheck_duplicate -.-> ingestion\3aextract_text;
 	ingestion\3acheck_duplicate -.-> ingestion\3ahandle_failure;
 	ingestion\3acheck_duplicate -.-> ingestion\3arecord_duplicate;
 	ingestion\3acompute_checksum -.-> ingestion\3aattach_metadata;
@@ -50,6 +52,8 @@ graph TD;
 	ingestion\3aextract_image -.-> ingestion\3ahandle_failure;
 	ingestion\3aextract_pdf -.-> ingestion\3adetect_language;
 	ingestion\3aextract_pdf -.-> ingestion\3ahandle_failure;
+	ingestion\3aextract_text -.-> ingestion\3adetect_language;
+	ingestion\3aextract_text -.-> ingestion\3ahandle_failure;
 	ingestion\3aparse_structured -.-> ingestion\3ahandle_failure;
 	ingestion\3aparse_structured -.-> ingestion\3apersist_ingestion;
 	ingestion\3apersist_ingestion -.-> ingestion\3aarchive_file;
@@ -147,7 +151,18 @@ graph TD;
 	query\3alow_confidence --> query\3a__end__;
 	query\3aquery_failed --> query\3a__end__;
 	end
+	subgraph optional_hooks["Optional Opt-In & Fail-Open Runtime Hooks (Core Graph Runs Without Them)"]
+	opt_email["[OPTIONAL] EmailMonitor IMAP/Webhooks (IMAP_ENABLED=false)"]:::optional
+	opt_a2a["[OPTIONAL] A2A SSE -> Google ADK Delegation (A2A_ENABLED=true; fallback local MCP)"]:::optional
+	opt_obs["[OPTIONAL] Langfuse Cloud + Prometheus/Grafana (--profile observability)"]:::optional
+	opt_lakera["[OPTIONAL] Lakera Guard v2 Perimeter (fallback built-in RAI guardrails)"]:::optional
+	opt_ollama["[OPTIONAL] Local Ollama Failover (--profile ollama, only if all Bedrock fail)"]:::optional
+	opt_k8s["[OPTIONAL] Kubernetes HPA (agent 1..5 API + singleton agent-monitor)"]:::optional
+	end
+	opt_email -.-> __start__;
+	validation\3a__start__ -.-> opt_a2a;
+	query\3aprepare_query -.-> opt_a2a;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
-
+	classDef optional fill:#fffbeb,stroke:#d97706,stroke-dasharray:6 4

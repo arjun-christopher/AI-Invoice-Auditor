@@ -24,6 +24,7 @@ def load_dotenv_dict() -> dict[str, str]:
 
 
 def port_open(host: str, port: int, timeout: float = 1.0) -> bool:
+    """Return ``True`` if a TCP connection to ``(host, port)`` succeeds within ``timeout`` seconds."""
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -32,4 +33,5 @@ def port_open(host: str, port: int, timeout: float = 1.0) -> bool:
 
 
 def pg_dsn(user: str, password: str, db: str, host: str = "127.0.0.1", port: int = 5432) -> str:
+    """Build a PostgreSQL connection URI with URL-encoded ``user`` and ``password`` credentials."""
     return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{db}"

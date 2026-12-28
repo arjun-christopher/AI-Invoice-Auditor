@@ -1,0 +1,51 @@
+flowchart TB
+    classDef mandatory fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef mandatoryData fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+    classDef optional fill:#fffbeb,stroke:#d97706,stroke-width:1.8px,stroke-dasharray:6 4,color:#0f172a
+    classDef optionalObs fill:#f5f3ff,stroke:#7c3aed,stroke-width:1.8px,stroke-dasharray:6 4,color:#0f172a
+
+    UI["[MANDATORY] Streamlit UI (streamlit-ui:v2.0.2 · :8501)<br/>Upload · HITL Review · Audit Assistant (POST /query/stream SSE)"]:::mandatory
+    EXT["[OPTIONAL] External A2A v1.0 / v0.3 Clients & Push Webhooks<br/>Bearer HMAC/JWT · W3C traceparent · /.well-known/agent-card.json · /a2a/v1/*"]:::optional
+
+    subgraph AGENT["[MANDATORY] agent:v2.3.1 (:8000 · Non-Root · FastAPI + LangGraph + Google ADK + FastMCP)"]
+        API["[MANDATORY] FastAPI Layer<br/>22+ REST Routes + POST /query/stream SSE · /health · /metrics"]:::mandatory
+        LG["[MANDATORY] LangGraph Orchestrator (PostgresSaver)<br/>SG1 Ingestion · SG2 Validation & HITL · SG3 Indexing · SG4 Query Fallback<br/>Sole audit.* writer & HITL interrupt() owner"]:::mandatory
+        CLI["[MANDATORY] A2A Client (integrations/a2a_client.py)<br/>Card Discovery Cache · Circuit Breaker (5/30s) · HS256 Bearer · SSE"]:::mandatory
+
+        subgraph GW["[MANDATORY] A2A Protocol v1.0+ ASGI Gateway (a2a_servers/gateway.py · Zero 307s)"]
+            MW["A2A ASGI Middleware (a2a_servers/common/middleware.py)<br/>401 Auth · 403 RBAC · 413 2MB Cap · 429 Concurrency · W3C traceparent · logs/a2a/"]:::mandatory
+            ORCH["1. lg-invoice-auditor (/a2a/v1/orchestrator)<br/>LangGraph OrchestratorA2AExecutor · HITL <-> input-required<br/>+ [OPT] poll_email_inboxes skill (IMAP_ENABLED)"]:::mandatory
+            VAL["2. adk-validation-agent (/a2a/v1/validation)<br/>Google ADK SequentialAgent (4 Stages · Zero DB Writes)"]:::mandatory
+            RAG["3. adk-rag-agent (/a2a/v1/rag)<br/>Google ADK BaseAgent + LoopAgent (Reflection-Gated SSE)"]:::mandatory
+            TS["PostgresA2ATaskStore (agent.a2a_*)<br/>+ [OPTIONAL] SignedPushSender (SSRF Guard + HMAC Webhooks)"]:::mandatory
+        end
+
+        ADK_BR["[MANDATORY] Google ADK Bridges (a2a_servers/adk/)<br/>BedrockRouterLiteLLMClient (0 Gemini Keys) · McpToolset + Live Personas"]:::mandatory
+        MCP["[MANDATORY] FastMCP Streamable HTTP Gateway (/mcp/v1/*)<br/>mcp-document (12 tools incl. 3 opt email) · mcp-validation (7) · mcp-rag (10)<br/>AuditMCPMiddleware · 4 Resources · 22 Prompts · Built-In RAI Guardrails"]:::mandatory
+    end
+
+    PG[("[MANDATORY] postgres:16<br/>audit.* · agent.* (checkpoints + a2a_*) · erp.*")]:::mandatoryData
+    ERP["[MANDATORY] mock-erp:v2.0.2<br/>HTTP Only (/po /vendor /sku /metrics)"]:::mandatoryData
+    QD_RD[("[MANDATORY] qdrant:v1.17.1 & redis:7<br/>Dense+BM25 RRF & 256MB LRU Cache")]:::mandatoryData
+    BR["[PRIMARY AI] AWS Bedrock (or use Local Ollama)<br/>Haiku 4.5 · Command R+ · Nova Lite · Embed v3"]:::mandatoryData
+
+    OL["[OPTIONAL · --profile ollama] ollama/ollama:0.40.22<br/>Last-Resort Failover (gemma3, qwen3, arctic-embed2)"]:::optional
+    OBS["[OPTIONAL · FAIL-OPEN] Observability Stack<br/>Langfuse Cloud + Prometheus (:9090) + Grafana (:3000)"]:::optionalObs
+    LAK["[OPTIONAL · FALLBACK] Lakera Guard v2<br/>Cloud RAI Perimeter (falls back to built-in guardrails)"]:::optional
+    K8S["[OPTIONAL · K8S] Helm HPA & Self-Healing Scale-Out<br/>helm/ · agent HPA 1..4 · A2A_SERVE_AGENTS"]:::optionalObs
+
+    UI --> API --> LG --> CLI
+    EXT -.-> MW
+    CLI -->|"Bearer HMAC + SSE"| MW
+    MW --> ORCH & VAL & RAG
+    ORCH --> LG
+    ORCH & VAL & RAG --> TS --> PG
+    VAL & RAG --> ADK_BR
+    ADK_BR -->|"X-Caller-Framework: google-adk"| MCP
+    LG -->|"X-Caller-Framework: langgraph"| MCP
+    MCP --> ERP & PG & QD_RD
+    ADK_BR & MCP --> BR
+    ADK_BR & MCP -.->|"Only if all Bedrock fail"| OL
+    AGENT -.->|"OTel Traces + /metrics"| OBS
+    AGENT -.->|"Perimeter Scan"| LAK
+    AGENT -.->|"Same Image Scale-Out"| K8S

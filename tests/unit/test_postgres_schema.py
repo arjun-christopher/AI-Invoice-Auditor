@@ -48,6 +48,7 @@ INITDB_DIR = ROOT / "deploy" / "postgres" / "initdb"
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture schema, pool, and lock test logs into a per-module log file."""
     with capture_logs_to(__file__, logger_names=("test_postgres_schema", "integrations.pool", "integrations.locks")) as path:
         log.info("=== START: PostgreSQL Schema, Roles, Grants, Pool & Lock Unit Tests ===")
         yield path
@@ -55,6 +56,7 @@ def _grouped_log():
 
 
 def test_initdb_scripts_order_and_no_hardcoded_secrets():
+    """Verify all 5 PostgreSQL initdb scripts exist in numeric order with no literal passwords."""
     log.info("--- [1/7] PostgreSQL initdb script ordering and secret hygiene ---")
     expected = ["00_roles.sh", "10_erp_schema.sql", "15_erp_seed.sh", "20_audit_schema.sql", "90_grants.sh"]
     found = sorted(p.name for p in INITDB_DIR.iterdir() if p.is_file())
@@ -69,6 +71,11 @@ def test_initdb_scripts_order_and_no_hardcoded_secrets():
 
 
 def test_roles_and_grants_enforce_least_privilege_and_erp_boundary():
+    """Verify ``00_roles.sh`` and ``90_grants.sh`` enforce schema ownership and role isolation.
+
+    Checks creation of ``agent``, ``erp``, and ``audit`` schemas, read-only and timeout
+    defaults on ``audit_reader``, and revocation of ``erp`` schema privileges from ``agent_app``.
+    """
     log.info("--- [2/7] 00_roles.sh & 90_grants.sh enforce 3 schemas, 3 roles, and Spec 3.4 ERP boundary ---")
     roles_sql = (INITDB_DIR / "00_roles.sh").read_text(encoding="utf-8")
     grants_sql = (INITDB_DIR / "90_grants.sh").read_text(encoding="utf-8")
@@ -94,6 +101,7 @@ def test_roles_and_grants_enforce_least_privilege_and_erp_boundary():
 
 
 def test_erp_schema_tables_keys_and_seed_script():
+    """Verify ``10_erp_schema.sql`` uses exact NUMERIC types and ``15_erp_seed.sh`` loads JSON fixtures."""
     log.info("--- [3/7] 10_erp_schema.sql & 15_erp_seed.sh structure ---")
     erp_sql = (INITDB_DIR / "10_erp_schema.sql").read_text(encoding="utf-8")
     seed_sh = (INITDB_DIR / "15_erp_seed.sh").read_text(encoding="utf-8")
@@ -108,6 +116,11 @@ def test_erp_schema_tables_keys_and_seed_script():
 
 
 def test_audit_schema_enforces_spec_6_2_capabilities():
+    """Verify ``20_audit_schema.sql`` defines all required tables, view, types, indexes, and triggers.
+
+    Checks exact NUMERIC/DATE/TEXT/JSONB column types, the partial unique active checksum index,
+    four append-only mutation-blocking triggers, and the ``updated_at`` touch trigger.
+    """
     log.info("--- [4/7] 20_audit_schema.sql: tables, NUMERIC/DATE/JSONB, raw_text, partial unique, append-only triggers, view ---")
     audit_sql = (INITDB_DIR / "20_audit_schema.sql").read_text(encoding="utf-8")
 
@@ -144,6 +157,11 @@ def test_audit_schema_enforces_spec_6_2_capabilities():
 
 
 def test_settings_dsn_encoding_and_fail_fast_on_missing_secrets(monkeypatch: pytest.MonkeyPatch):
+    """Verify ``Settings`` URL-encodes DSN credentials, loads env overrides, and fails fast if unset.
+
+    Tests special-character password percent-encoding, ``SecretStr`` repr masking, empty defaults
+    for optional model overrides, full environment loading, and ``ValidationError`` on missing keys.
+    """
     log.info("--- [5/7] config/config.py Settings: safe DSN encoding, env-only models, and fail-fast on missing values ---")
     for env_key in ("LLM_CHAT_FALLBACKS", "EMBEDDING_EVAL_MODEL", "RERANK_MODEL"):
         monkeypatch.delenv(env_key, raising=False)
@@ -211,6 +229,12 @@ def test_settings_dsn_encoding_and_fail_fast_on_missing_secrets(monkeypatch: pyt
 
 
 def test_pool_guards_and_advisory_lock_acquire_busy_release(monkeypatch: pytest.MonkeyPatch):
+    """Verify uninitialized pool guards and PostgreSQL advisory lock acquire/unlock/busy behavior.
+
+    Confirms pool getters raise ``RuntimeError`` and ``ping()`` returns ``False`` before
+    initialization, then uses a fake pool/connection to verify ``locks.invoice_lock()``
+    acquires and releases the lock or raises ``InvoiceBusyError`` when contested.
+    """
     log.info("--- [6/7] integrations/pool.py guards & integrations/locks.py advisory lock lifecycle ---")
     monkeypatch.setattr(pool, "_agent", None)
     monkeypatch.setattr(pool, "_checkpointer", None)
@@ -257,6 +281,7 @@ def test_pool_guards_and_advisory_lock_acquire_busy_release(monkeypatch: pytest.
 
 
 def test_repository_pure_helpers():
+    """Verify ``_value_at()`` dotted/indexed lookup behavior and ``new_decision_id()`` UUID format."""
     log.info("--- [7/7] integrations/repositories.py pure helpers (_value_at, new_decision_id) ---")
     assert repositories._value_at(CLEAN_INVOICE, "header.total_amount") == "1760.00"
     assert repositories._value_at(CLEAN_INVOICE, "line_items[2].unit_price") == "10.00"

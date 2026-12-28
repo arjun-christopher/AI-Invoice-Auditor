@@ -10,18 +10,18 @@ When invoices arrive from Germany (`Rechnung`), Spain (`Factura`), France (`Fact
 
 This stage splits the job into two focused sub-services:
 
-1. **Language Detection Sub-Service (`agents/language.py`):**
+1. **Language Detection Sub-Service (`core_agents/language.py`):**
    - **Why ordinary detectors struggle on invoices:** An invoice is mostly numbers (`1760.00`), product codes (`SKU-301`, `PO-1004`), and e-mail addresses (`billing@hafenlogistik.de`), leaving very little prose.
    - **Our solution:** Strips out e-mails, uppercase alphanumeric codes, numbers, and punctuation first, then runs a deterministic (seeded) `langdetect` classifier.
    - **Smart fallback:** If the remaining text is too short (`< 20` characters) or uncertain (`probability < 0.60`), it trusts the e-mail metadata `language` hint (e.g., `"de"`). If there is no hint either, it conservatively returns `("en", 0.0)` so the pipeline *still translates* rather than risking passing foreign text through untouched.
    - **Cost-saving bypass:** If an invoice is detected as English (`"en"`) with confidence **≥ 0.90** (`pipeline.yaml → language.english_min_confidence`), translation is skipped completely.
 
-2. **Translation Sub-Service (`agents/translation.py`):**
-   - Translates non-English text **one page at a time** (splitting on `PAGE_SEPARATOR`) via `integrations/llm.py` (`LLM_TRANSLATION_MODEL` — Cohere Command R+ primary, automatic failover to Haiku 4.5 / Nova 2 Lite) using the `config/personas/translator.yaml` specialist persona.
+2. **Translation Sub-Service (`core_agents/translation.py`):**
+   - Translates non-English text **one page at a time** (splitting on `PAGE_SEPARATOR`) via `integrations/llm.py` (`LLM_TRANSLATION_MODEL` — AWS Bedrock primary with automatic AWS failover across Cohere Command R+ / Haiku 4.5 / Nova 2 Lite, and optional local Ollama `gemma3:1b-it-q8_0` fallback ONLY if all AWS models fail) using the `config/personas/translator.yaml` specialist persona. On local Ollama fallback, `integrations/llm.py` switches to a language-aware 1-shot plain-text translation prompt (avoiding small-model JSON-mode verbatim copying), wraps the translated text into the expected JSON contract with an echo-similarity guard, and records the actual served model ID in `translation_model`.
    - Returns **both** the English text and a numeric **confidence score (`0.0–1.0`)**.
    - **Dropped-Number Financial Guard:** Extracts every number from the original page and every number from the translated page (normalizing European `1.760,00` and US `1,760.00` to digits `176000`). If *any* number vanished during translation, the page's confidence is **cut in half (`× 0.5`)** and a `WARNING` is logged. Because company policy (`rules.yaml`) requires translation confidence `>= 0.95` for auto-approval, a dropped number automatically blocks auto-approval and sends the invoice to **Manual Review**!
    - **Multi-page weakest-link rule:** For multi-page invoices, overall `translation_confidence` is `min(page_confidences)`—one questionable page flags the whole invoice for human inspection.
-   - **Translate once, keep forever:** The English translation is persisted in `audit.invoice_audit.translated_text`, so re-validation and Qdrant re-indexing never pay to translate the invoice again.
+   - **Translate once, keep forever + Redis Translation Cache (Spec 3.3 & 6.4):** Before invoking Bedrock, `translate_to_english()` checks Redis (`llm:{sha256(translation|lang|model|text)}`) so repeated foreign-language invoice content is served immediately without re-translating (degrading cleanly to a cache miss if Redis is down). The English translation is also persisted in `audit.invoice_audit.translated_text`, so re-validation and Qdrant re-indexing never pay to translate the invoice again.
 
 ---
 
@@ -29,7 +29,7 @@ This stage splits the job into two focused sub-services:
 
 ```text
 .
-├── agents/
+├── core_agents/
 │   ├── language.py                         # detect_language(text, hint), LANGUAGE_NAMES, format_language() ("German (de)")
 │   └── translation.py                      # translate_to_english(text, source_language), _numbers(), retry loop
 ├── config/
@@ -78,8 +78,8 @@ flowchart TD
 
 ## 4. Detailed Script Walkthrough
 
-### A. `agents/language.py`
-- **Deterministic & Thread-Safe:** `langdetect` uses a random seed by default and loads language profiles lazily (which is not thread-safe!). At import time, `agents/language.py` sets `DetectorFactory.seed = 0`, calls `init_factory()` once upfront, and wraps `detect_langs()` in `_LOCK = threading.Lock()` so concurrent ingestion worker threads never race.
+### A. `core_agents/language.py`
+- **Deterministic & Thread-Safe:** `langdetect` uses a random seed by default and loads language profiles lazily (which is not thread-safe!). At import time, `core_agents/language.py` sets `DetectorFactory.seed = 0`, calls `init_factory()` once upfront, and wraps `detect_langs()` in `_LOCK = threading.Lock()` so concurrent ingestion worker threads never race.
 - **Regex Cleaning Order:**
   1. `_EMAIL`: removes `user@domain.com`
   2. `_CODES`: removes uppercase tokens like `PO-1004`, `SKU-301`, `RE-2025-004`
@@ -87,8 +87,8 @@ flowchart TD
 - **Hint Normalization:** `hint = (hint or "").strip().lower()[:2] or None` cleanly converts locale tags like `"de-DE"` into ISO 639-1 `"de"`.
 - **`LANGUAGE_NAMES` & `format_language(code, empty="-")`:** Maintains a comprehensive ISO 639-1 code-to-name dictionary covering all `langdetect` languages and formats codes consistently as `"Full Name (code)"` (e.g., `"German (de)"`, `"English (en)"`, `"Spanish (es)"`) for HTML/PDF audit reports (with a matching formatter in `streamlit_ui/lib/views.py` for dashboard metrics and document headers).
 
-### B. `agents/translation.py`
-- **Shared `LANGUAGE_NAMES`:** Imports `LANGUAGE_NAMES` from `agents/language.py` to map ISO codes to readable names for the prompt (`"Translate the following invoice text from German to English."`). Unknown ISO codes pass through gracefully as-is.
+### B. `core_agents/translation.py`
+- **Shared `LANGUAGE_NAMES`:** Imports `LANGUAGE_NAMES` from `core_agents/language.py` to map ISO codes to readable names for the prompt (`"Translate the following invoice text from German to English."`). Unknown ISO codes pass through gracefully as-is.
 - **`_numbers(text) -> set[str]`:** Uses `\d+(?:[.,]\d+)*` and strips `.` and `,` so European `"1.760,00"` and English `"1,760.00"` both normalize to `"176000"`—no false alarms when decimal separators switch from comma to dot, while genuinely missing amounts (`"176000"` absent!) immediately trigger the `0.5×` penalty!
 - **`_translate_page(...)` Retry Loop:** Allows 2 attempts. If the LLM returns empty `translated_text`, non-numeric confidence, or invalid JSON, it appends `"Your previous answer was invalid (<exc>). Return ONLY the JSON object."` and retries while keeping the exact same `translator` system persona.
 - **`TranslationResult`:** Validated Pydantic model `{text: str, confidence: float (0..1), model: str}`.
@@ -134,7 +134,7 @@ flowchart TD
 2026-11-20 04:55:43 | INFO    | test_language_and_translation | --- [5/8] Multi-page translation splits on PAGE_SEPARATOR and takes weakest page confidence ---
 2026-11-20 04:55:43 | INFO    | test_language_and_translation |   pages_called=2 | confidence=0.9300 | model=fake
 2026-11-20 04:55:43 | INFO    | test_language_and_translation | --- [6/8] Dropped source numbers trigger 0.5x confidence penalty ---
-2026-11-20 04:55:43 | WARNING | agents.translation | translation dropped numbers ['176000']; lowering confidence
+2026-11-20 04:55:43 | WARNING | core_agents.translation | translation dropped numbers ['176000']; lowering confidence
 2026-11-20 04:55:43 | INFO    | test_language_and_translation |   reported_conf=0.96 -> penalized_conf=0.4800 (dropped 1760.00)
 2026-11-20 04:55:43 | INFO    | test_language_and_translation | PASS [6/8]: Missing numeric tokens halved confidence from 0.96 -> 0.48
 ```
@@ -144,3 +144,14 @@ flowchart TD
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_language_and_translation.py -v
 ```
+
+---
+
+## 6. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Domain Glossary Enforcement** | Translates page by page using LLM prompts with dropped-number confidence penalty (`0.5x`). | Load an optional `config/glossary.yaml` of accounting/logistics terms (e.g., VAT/MwSt/IVA, Incoterms) so translations stay consistent across vendors. |
+| **Mixed-Language Document Handling** | Detects one primary language per document and skips translation if detected as English. | Run per-page or per-section language detection so bilingual invoices (e.g., English header + German line descriptions) translate non-English sections accurately. |
+| **Non-Latin Script Support** | Configured for Latin European languages (`eng`, `spa`, `deu`, `fra`, `ita`, `nld`). | Extend Tesseract packs (`TESS_LANGS`) and language-hint rules for CJK, Arabic, and Cyrillic supplier invoices. |
+| **Confidence-Triggered Retry** | Drops confidence by `0.5x` when source numeric tokens are missing in translated text. | Automatically trigger one targeted re-translation pass with an explicit numeric-preservation prompt before lowering confidence. |

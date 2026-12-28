@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Grounded RAG Audit Assistant
-# Used by: agents/rag_agents/rag.py (answer_from_context)
+# Used by: core_agents/rag_agents/rag.py (answer_from_context)
 # =============================================================
 
 name: "Senior AP Audit Assistant"

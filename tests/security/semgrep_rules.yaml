@@ -1,0 +1,69 @@
+# Custom Offline Semgrep SAST Ruleset for AI Invoice Auditor (CI/CD-ready, zero internet required)
+rules:
+  - id: invoice-auditor-no-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: "Unsafe dynamic code execution via eval() or exec() is forbidden."
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: invoice-auditor-no-pickle-deserialization
+    languages: [python]
+    severity: ERROR
+    message: "Unsafe pickle/marshal deserialization is forbidden (RCE risk on untrusted inputs)."
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: invoice-auditor-no-unsafe-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: "Use yaml.safe_load() instead of yaml.load() to prevent arbitrary object instantiation."
+    pattern: yaml.load($X)
+
+  - id: invoice-auditor-no-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "subprocess with shell=True is forbidden (command injection risk)."
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: os.system(...)
+
+  - id: invoice-auditor-no-tls-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: "Disabling TLS certificate verification (verify=False) is forbidden."
+    pattern-either:
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: httpx.get(..., verify=False, ...)
+      - pattern: httpx.post(..., verify=False, ...)
+      - pattern: requests.get(..., verify=False, ...)
+      - pattern: requests.post(..., verify=False, ...)
+
+  - id: invoice-auditor-no-jinja-autoescape-false
+    languages: [python]
+    severity: ERROR
+    message: "Jinja2 Environment with autoescape=False exposes HTML audit reports to stored XSS."
+    pattern: jinja2.Environment(..., autoescape=False, ...)
+
+  - id: invoice-auditor-no-hardcoded-aws-key
+    languages: [python]
+    severity: ERROR
+    message: "Hardcoded AWS Access Key ID detected in source code."
+    pattern-regex: "AKIA[0-9A-Z]{16}"
+
+  - id: invoice-auditor-no-sql-fstring-injection
+    languages: [python]
+    severity: ERROR
+    message: "Unparameterized string interpolation of values inside SQL execute() (SQL injection risk)."
+    pattern-either:
+      - pattern: $CONN.execute(f"... WHERE ... = '{$VAL}' ...")
+      - pattern: $CONN.execute(f"... VALUES ('{$VAL}' ...")
+      - pattern: $CONN.execute("... WHERE ... = '%s'" % $VAL)
+      - pattern: $CONN.execute("... WHERE ... = '{}'".format($VAL))

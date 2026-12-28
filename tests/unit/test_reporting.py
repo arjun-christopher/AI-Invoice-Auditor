@@ -23,8 +23,8 @@ from pathlib import Path
 
 import pytest
 
-from agents import reporting
-from agents.domain import Action, Discrepancy, Recommendation
+from core_agents import reporting
+from core_agents.domain import Action, Discrepancy, Recommendation
 from config.rules import load_rules
 from integrations import llm
 from tests.conftest import CLEAN_INVOICE, PO, VENDOR
@@ -35,18 +35,25 @@ log = logging.getLogger("test_reporting")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
-    with capture_logs_to(__file__, logger_names=("test_reporting", "agents.reporting")) as path:
+    """Capture module-scoped logs from test_reporting and core_agents.reporting into one log file."""
+    with capture_logs_to(__file__, logger_names=("test_reporting", "core_agents.reporting")) as path:
         log.info("=== START: Reporting Agent & HTML Report Generation Unit Tests ===")
         yield path
         log.info("=== END: Reporting Agent & HTML Report Generation Unit Tests ===")
 
 
 def _disc(action: Action, check: str = "test_check", msg: str = "issue") -> Discrepancy:
+    """Create a sample ERP Discrepancy with the given action, check code, and message."""
     return Discrepancy(source="erp", check_code=check, action=action, message=msg,
                        invoice_value="11.00", erp_value="10.00", deviation_pct=Decimal("10.0000"))
 
 
 def test_decide_recommendation_full_priority_matrix():
+    """Verify decide_recommendation enforces reject > manual_review/flag > low confidence > approve.
+
+    Evaluates seven combinations of discrepancies and translation confidence against loaded rules,
+    confirming info items do not block approval and every outcome includes at least one reason.
+    """
     log.info("--- [1/6] decide_recommendation priority policy matrix ---")
     rules = load_rules()
 
@@ -70,6 +77,12 @@ def test_decide_recommendation_full_priority_matrix():
 
 
 def test_build_report_structure_and_config_toggles():
+    """Verify build_report populates schema v1, severity, summary counts, and honors rules toggles.
+
+    Builds a report with default rules to assert discrepancy_summary, translation_confidence, and
+    severity mapping, then disables both optional reporting flags on a copied ruleset and confirms
+    those keys are omitted.
+    """
     log.info("--- [2/6] build_report schema v1, discrepancy summary, and reporting toggles ---")
     rules = load_rules()
     discs = [_disc(Action.MANUAL_REVIEW, "price_mismatch", "Line 2 price +10%"),
@@ -112,6 +125,7 @@ def test_build_report_structure_and_config_toggles():
 
 
 def test_summarize_llm_success_and_template_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Verify summarize() returns LLM prose on success and falls back to template text on blank/error."""
     log.info("--- [3/6] summarize() uses LLM prose and falls back cleanly on LLM error or blank text ---")
     report = {
         "invoice": CLEAN_INVOICE,
@@ -141,6 +155,11 @@ def test_summarize_llm_success_and_template_fallback(monkeypatch: pytest.MonkeyP
 
 
 def test_render_html_contains_all_sections_badges_and_erp_table():
+    """Verify render_html and render_pdf output complete review and document views with all sections.
+
+    Checks HTML5 doctype, recommendation/status badges, line items, discrepancy styling, ERP PO
+    table, OCR/translation metadata, formatted source language, and pdfplumber-extracted PDF text.
+    """
     log.info("--- [4/6] render_html generates complete standalone HTML5 audit report ---")
     rules = load_rules()
     report = reporting.build_report(
@@ -194,6 +213,7 @@ def test_render_html_contains_all_sections_badges_and_erp_table():
 
 
 def test_render_html_autoescapes_untrusted_invoice_xss():
+    """Verify Jinja2 autoescaping neutralizes HTML/script payloads in vendor, line item, and summary."""
     log.info("--- [5/6] render_html autoescapes untrusted XSS payloads from invoice text ---")
     rules = load_rules()
     malicious = copy.deepcopy(CLEAN_INVOICE)
@@ -218,6 +238,7 @@ def test_render_html_autoescapes_untrusted_invoice_xss():
 
 
 def test_write_report_files_atomic_and_versioned(tmp_path: Path):
+    """Verify write_report_files writes versioned JSON/HTML atomically without leaving .tmp files."""
     log.info("--- [6/6] write_report_files writes versioned JSON + HTML atomically with no .tmp leftovers ---")
     inv_id = "44444444-4444-4444-4444-444444444444"
     rep = {"invoice_id": inv_id, "version": 1, "recommendation": "approve", "total": Decimal("1760.00")}

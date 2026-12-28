@@ -1,9 +1,9 @@
 """Unit tests for Language Detection and Translation sub-services (Spec 3.3).
 
 Sub-services verified:
-  1. agents/language.py           (deterministic langdetect, code/email/number stripping,
+  1. core_agents/language.py           (deterministic langdetect, code/email/number stripping,
                                    metadata hint fallback, short-text guard, route_after_language)
-  2. agents/translation.py        (page-by-page Bedrock/LiteLLM translation, LANGUAGE_NAMES,
+  2. core_agents/translation.py        (page-by-page Bedrock/LiteLLM translation, LANGUAGE_NAMES,
                                    dropped-numbers confidence penalty, multi-page min confidence,
                                    confidence clamping [0,1], retry loop, empty input error)
 
@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from agents import language, translation
-from agents.extraction import PAGE_SEPARATOR
+from core_agents import language, translation
+from core_agents.extraction import PAGE_SEPARATOR
 from integrations import llm
 from tests.log_helper import capture_logs_to, preview
 from workflows.ingestion import nodes as ingestion_nodes
@@ -27,9 +27,10 @@ log = logging.getLogger("test_language_and_translation")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture language and translation logs into ``tests/unit/test_language_and_translation.log``."""
     with capture_logs_to(
         __file__,
-        logger_names=("test_language_and_translation", "agents.language", "agents.translation"),
+        logger_names=("test_language_and_translation", "core_agents.language", "core_agents.translation"),
     ) as path:
         log.info("=== START: Language Detection & Translation Unit Tests ===")
         yield path
@@ -46,6 +47,7 @@ def _grouped_log():
     ],
 )
 def test_detect_language_multilingual_invoices(expected_lang: str, sample_text: str):
+    """Verify ``detect_language`` identifies en/de/es/fr text with >= 0.90 confidence despite invoice noise."""
     log.info("--- [1/8] Detecting language=%s ---", expected_lang)
     # Inject invoice noise (codes, emails, numbers) to prove stripping works
     noisy = f"billing@vendor.com PO-1004 SKU-301 RE-2025-004 1760.00 999999 {sample_text}"
@@ -57,6 +59,7 @@ def test_detect_language_multilingual_invoices(expected_lang: str, sample_text: 
 
 
 def test_detect_language_short_text_and_metadata_hint():
+    """Verify short code/numeric strings fall back to the normalized metadata hint or ``('en', 0.0)``."""
     log.info("--- [2/8] Language detection fallback for short/numeric text with and without hint ---")
     short_numeric = "INV-001 PO-1004 SKU-301 1234.56 EUR"
     lang_hint, conf_hint = language.detect_language(short_numeric, hint="de-DE")
@@ -69,6 +72,7 @@ def test_detect_language_short_text_and_metadata_hint():
 
 
 def test_detect_language_uses_hint_on_low_confidence_and_exception(monkeypatch: pytest.MonkeyPatch):
+    """Verify low-probability detections (< 0.6) and ``LangDetectException`` fall back to metadata hints."""
     log.info("--- [3/8] Low-confidence detection and LangDetectException fall back to metadata hint ---")
     from types import SimpleNamespace
     from langdetect import LangDetectException
@@ -87,6 +91,7 @@ def test_detect_language_uses_hint_on_low_confidence_and_exception(monkeypatch: 
 
 
 def test_route_after_language_skips_only_confident_english():
+    """Verify ``route_after_language`` skips translation only for >= 0.90 English and routes failures."""
     log.info("--- [4/8] route_after_language enforces english_min_confidence (0.90) ---")
     cases = [
         ({"source_language": "en", "language_confidence": 0.95}, "parse_structured"),
@@ -103,6 +108,7 @@ def test_route_after_language_skips_only_confident_english():
 
 
 def test_translate_page_by_page_and_min_confidence(monkeypatch: pytest.MonkeyPatch):
+    """Verify multi-page translation splits on ``PAGE_SEPARATOR``, rejoins pages, and keeps min confidence."""
     log.info("--- [5/8] Multi-page translation splits on PAGE_SEPARATOR and takes weakest page confidence ---")
     seen_prompts: list[str] = []
     responses = [
@@ -129,6 +135,7 @@ def test_translate_page_by_page_and_min_confidence(monkeypatch: pytest.MonkeyPat
 
 
 def test_translate_dropped_numbers_halves_confidence(monkeypatch: pytest.MonkeyPatch):
+    """Verify missing source numeric tokens apply a 0.5x penalty to the LLM-reported translation confidence."""
     log.info("--- [6/8] Dropped source numbers trigger 0.5x confidence penalty ---")
     monkeypatch.setattr(
         llm,
@@ -143,6 +150,7 @@ def test_translate_dropped_numbers_halves_confidence(monkeypatch: pytest.MonkeyP
 
 
 def test_translate_clamps_confidence_and_retries_invalid_output(monkeypatch: pytest.MonkeyPatch):
+    """Verify blank LLM translations trigger a retry and out-of-range confidence values clamp to 1.0."""
     log.info("--- [7/8] Confidence clamping [0,1] and retry on invalid/empty output ---")
     calls = {"n": 0}
 
@@ -161,6 +169,7 @@ def test_translate_clamps_confidence_and_retries_invalid_output(monkeypatch: pyt
 
 
 def test_translate_empty_input_and_exhausted_retries_raise(monkeypatch: pytest.MonkeyPatch):
+    """Verify whitespace-only input and persistently invalid LLM responses raise ``LLMOutputError``."""
     log.info("--- [8/8] Empty text and repeated bad LLM output raise LLMOutputError ---")
     with pytest.raises(llm.LLMOutputError, match="nothing to translate"):
         translation.translate_to_english("   \n\f\n   ", "de")

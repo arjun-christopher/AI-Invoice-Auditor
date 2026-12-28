@@ -12,7 +12,7 @@ import pytest
 
 from config.config import get_settings
 from workflows import runner
-from agents.domain import HumanDecision
+from core_agents.domain import HumanDecision
 from tests.conftest import CLEAN_INVOICE, FakeErp
 from tests.log_helper import capture_logs_to
 
@@ -21,6 +21,7 @@ log = logging.getLogger("test_graph_wiring")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture workflow and test logs for this module into a grouped log file."""
     with capture_logs_to(
         __file__,
         logger_names=(
@@ -39,17 +40,20 @@ def _grouped_log():
 
 @pytest.fixture(autouse=True)
 def _log_each_test(request):
+    """Log the start and completion of each test case using its pytest node name."""
     log.info("--- RUN: %s ---", request.node.name)
     yield
     log.info("PASS: %s", request.node.name)
 
 
 def decide(invoice_id, action, corrections=None):
+    """Submit a HumanDecision for an invoice awaiting review and return runner output."""
     return runner.submit_decision(invoice_id, HumanDecision(action=action, reviewer="tester",
                                                             corrections=corrections or []))
 
 
 def overpriced():
+    """Return a deep copy of CLEAN_INVOICE with a +10% unit price increase on line 2."""
     inv = copy.deepcopy(CLEAN_INVOICE)
     inv["line_items"][1].update(unit_price="11.00", total="660.00")
     inv["header"].update(subtotal="1660.00", tax_amount="166.00", total_amount="1826.00")
@@ -57,7 +61,9 @@ def overpriced():
 
 
 def test_clean_invoice_recommends_approve_then_indexes(env, make_file):
+    """Verify a clean invoice recommends approval, derives vendor_id, and indexes on approve."""
     _, repo, calls, _ = env
+    # Ingest a matching invoice and verify initial review state and file archival.
     res = runner.ingest_file(make_file())
     inv = res["invoice_id"]
     assert res["awaiting_review"] and res["review"]["system_recommendation"] == "approve"
@@ -65,12 +71,18 @@ def test_clean_invoice_recommends_approve_then_indexes(env, make_file):
     assert (get_settings().PROCESSED_DIR / "invoice.pdf").exists()
     report_file = json.loads(open(repo.reports[0]["json_path"]).read())
     assert report_file["invoice"]["header"]["vendor_id"] == "VEND-004"        # derived from the PO
+    # Approve the review and confirm vector upsert and cache generation bump run.
     out = decide(inv, "approve")
     assert out["final_decision"] == "approved" and out["index_status"] == "indexed"
     assert "upsert" in calls.names and "bump" in calls.names
 
 
 def test_price_deviation_needs_review_and_correction_fixes_it(env, make_file):
+    """Verify a price mismatch triggers manual_review and reviewer corrections resolve it.
+
+    Checks that applying field corrections re-validates to an approve recommendation
+    while preserving the original extracted invoice values in the repository.
+    """
     graph, repo, _, knobs = env
     knobs["invoice"] = overpriced()
     knobs["lang"] = ("de", 0.99)
@@ -90,6 +102,7 @@ def test_price_deviation_needs_review_and_correction_fixes_it(env, make_file):
 
 
 def test_wrong_currency_recommends_reject(env, make_file):
+    """Verify an invoice with an unaccepted/mismatched currency recommends rejection."""
     _, repo, _, knobs = env
     inv = copy.deepcopy(CLEAN_INVOICE)
     inv["header"]["currency"] = "USD"
@@ -100,8 +113,9 @@ def test_wrong_currency_recommends_reject(env, make_file):
 
 
 def test_low_translation_confidence_blocks_auto_approve(env, make_file, monkeypatch):
+    """Verify low translation confidence forces manual_review instead of approve."""
     _, repo, _, knobs = env
-    from agents import translation
+    from core_agents import translation
     knobs["lang"] = ("es", 0.9)
     monkeypatch.setattr(translation, "translate_to_english",
                         lambda t, s: translation.TranslationResult(text=t, confidence=0.80, model="fake"))
@@ -111,6 +125,7 @@ def test_low_translation_confidence_blocks_auto_approve(env, make_file, monkeypa
 
 
 def test_metadata_is_attached(env, make_file):
+    """Verify matching email metadata JSON in METADATA_DIR is attached to the invoice."""
     _, repo, _, _ = env
     (get_settings().METADATA_DIR / "m.json").write_text(json.dumps(
         {"sender": "a@b.de", "subject": "Rechnung - Bestellung PO-1004", "language": "de",
@@ -120,6 +135,7 @@ def test_metadata_is_attached(env, make_file):
 
 
 def test_duplicate_content_is_skipped(env, make_file):
+    """Verify identical file bytes under a new filename are detected as duplicate and skipped."""
     _, repo, calls, _ = env
     first = runner.ingest_file(make_file("a.pdf", b"same bytes"))
     second = runner.ingest_file(make_file("renamed.pdf", b"same bytes"))
@@ -129,6 +145,7 @@ def test_duplicate_content_is_skipped(env, make_file):
 
 
 def test_extraction_failure_goes_to_failed_folder_and_can_retry(env, make_file):
+    """Verify extraction errors move the file to FAILED_DIR and allow subsequent retry."""
     _, repo, _, knobs = env
     knobs["extract_fail"] = True
     res = runner.ingest_file(make_file("x.pdf", b"bytes"))
@@ -139,13 +156,16 @@ def test_extraction_failure_goes_to_failed_folder_and_can_retry(env, make_file):
 
 
 def test_manual_review_loop_is_bounded(env, make_file):
+    """Verify repeated manual_review decisions cap at 3 cycles and then auto-reject."""
     _, repo, _, knobs = env
     knobs["invoice"] = overpriced()
     inv = runner.ingest_file(make_file())["invoice_id"]
+    # Cycle through the allowed review iterations, producing a new report each time.
     for cycle in range(3):
         out = decide(inv, "manual_review")
         assert out["awaiting_review"] and out["review"]["review_cycle"] == cycle + 1
     assert len(repo.reports) == 4
+    # One additional manual_review exceeds the bound and terminates the interrupt.
     out = decide(inv, "manual_review")
     assert out["final_decision"] == "auto_rejected" and repo.invoices[inv]["status"] == "auto_rejected"
     with pytest.raises(runner.NotAwaitingReviewError):
@@ -153,6 +173,7 @@ def test_manual_review_loop_is_bounded(env, make_file):
 
 
 def test_erp_down_then_revalidate(env, make_file):
+    """Verify ERP outages set validation_error and allow revalidation on a new thread."""
     _, repo, _, _ = env
     FakeErp.down = True
     res = runner.ingest_file(make_file())
@@ -165,12 +186,14 @@ def test_erp_down_then_revalidate(env, make_file):
 
 
 def test_revalidate_refused_while_awaiting_review(env, make_file):
+    """Verify revalidate() raises NotAwaitingReviewError if an invoice is awaiting review."""
     inv = runner.ingest_file(make_file())["invoice_id"]
     with pytest.raises(runner.NotAwaitingReviewError):
         runner.revalidate(inv, requested_by="ops", reason=None)
 
 
 def test_corrections_only_with_manual_review():
+    """Verify HumanDecision rejects corrections on approve and rejects unknown field paths."""
     with pytest.raises(ValueError):
         HumanDecision(action="approve", reviewer="x",
                       corrections=[{"field_path": "header.total_amount", "corrected_value": "1"}])
@@ -180,6 +203,7 @@ def test_corrections_only_with_manual_review():
 
 
 def test_query_paths(env):
+    """Verify query routing across RAG, answer cache, safe SQL, and unsafe-SQL RAG fallback."""
     _, _, calls, knobs = env
     assert runner.ask("why was it flagged?")["answer_source"] == "rag"
     assert runner.ask("why was it flagged?")["answer_source"] == "cache"
@@ -191,6 +215,7 @@ def test_query_paths(env):
 
 
 def test_reflection_retry_then_low_confidence(env):
+    """Verify failed reflection retries retrieval once, marks low_confidence, and skips cache."""
     _, _, calls, knobs = env
     knobs["reflect_pass"] = [False, False]
     out = runner.ask("vague question")
@@ -199,12 +224,19 @@ def test_reflection_retry_then_low_confidence(env):
 
 
 def test_empty_question_fails_politely(env):
+    """Verify whitespace-only questions fail cleanly with a polite fallback message."""
     out = runner.ask("   ")
     assert out["failed"] and out["answer"].startswith("Sorry")
 
 
 def test_rag_llm_prompt_cache_reused_after_answer_cache_miss_and_skipped_on_low_confidence(env, monkeypatch):
-    from agents.rag_agents import rag
+    """Verify two-tier RAG caching across answer cache and prompt-hash LLM cache.
+
+    Confirms that clearing Layer 1 (`rag:answer:*`) still serves verified replies from
+    Layer 2 (`llm:{sha256(prompt)}`) without invoking generation or reflection LLMs,
+    and that low-confidence replies are never persisted to the Layer 2 prompt cache.
+    """
+    from core_agents.rag_agents import rag
     from integrations import cache, llm
 
     _, _, calls, knobs = env
@@ -269,4 +301,87 @@ def test_rag_llm_prompt_cache_reused_after_answer_cache_miss_and_skipped_on_low_
     assert len(llm_store) == 1  # still only the verified prompt from step 1
 
 
-from agents.rag_agents.rag import answer_from_context as _real_answer_from_context  # noqa: E402
+def test_multiturn_large_response_hits_both_cache_layers_without_extra_llm_calls(env, monkeypatch):
+    """Regression test for multi-turn cache miss after a large response:
+    repeating a standalone question with prior chat history (including a large previous
+    answer) must hit Layer 1 (`rag:answer:*`) with 0 LLM calls, and after a generation bump
+    must hit Layer 2 (`llm:{sha256(prompt)}`) with 0 generation & 0 RAGAS calls.
+    """
+    from core_agents.rag_agents import rag
+    from integrations import cache, llm
+
+    _, _, calls, knobs = env
+    contextualize_llm_calls = {"n": 0}
+    gen_llm_calls = {"n": 0}
+    reflect_calls = {"n": 0}
+    ans_store: dict[str, dict] = {}
+    llm_store: dict[str, tuple[str, int]] = {}
+
+    large_answer = "\n".join(
+        f"- Invoice RE-2025-{i:04d} (PO-{1000 + i}, HafenLogistik GmbH): Flagged for +10% unit price variance."
+        for i in range(60)
+    )
+    assert len(large_answer) > 5000
+
+    def counting_complete_json(prompt: str, **kw):
+        contextualize_llm_calls["n"] += 1
+        return {"question": "Rewritten differently each time"}
+
+    def counting_complete(prompt: str, **kw):
+        gen_llm_calls["n"] += 1
+        return large_answer
+
+    def counting_reflect(q, a, ctx):
+        reflect_calls["n"] += 1
+        return rag.ReflectionResult(scores={"faithfulness": 0.95}, passed=True)
+
+    monkeypatch.setattr(rag, "answer_from_context", _real_answer_from_context)
+    monkeypatch.setattr(rag, "reflect", counting_reflect)
+    monkeypatch.setattr(llm, "complete_json", counting_complete_json)
+    monkeypatch.setattr(llm, "complete", counting_complete)
+    monkeypatch.setattr(cache, "get", lambda k: ans_store.get(k))
+    monkeypatch.setattr(cache, "put", lambda k, v, ttl: ans_store.__setitem__(k, v))
+    monkeypatch.setattr(cache, "get_llm_response", lambda p: llm_store.get(cache.make_llm_key(p), (None, 0))[0])
+    monkeypatch.setattr(cache, "put_llm_response",
+                        lambda p, r, ttl: llm_store.__setitem__(cache.make_llm_key(p), (r, ttl)))
+
+    prior_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello! I'm the Audit Assistant."},
+    ]
+    question = "Why were the invoices flagged and what discrepancies were detected?"
+
+    # 1) First time asked with prior history -> runs RAG once, caches both Layer 1 and Layer 2
+    out1 = runner.ask(question, history=prior_history)
+    assert out1["answer"] == large_answer
+    assert out1["answer_source"] == "rag"
+    assert contextualize_llm_calls["n"] == 0
+    assert gen_llm_calls["n"] == 1 and reflect_calls["n"] == 1
+
+    # 2) Repeat the EXACT SAME question with the LARGE response now in chat_history:
+    #    MUST hit Layer 1 (`rag:answer:*`) with 0 contextualize, 0 retrieve, 0 generation, 0 RAGAS calls!
+    grown_history = [
+        *prior_history,
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": large_answer[:4000]},
+    ]
+    retrieves_before = calls.names.count("retrieve")
+    out2 = runner.ask(question, history=grown_history)
+    assert out2["answer"] == large_answer
+    assert out2["answer_source"] == "cache"
+    assert calls.names.count("retrieve") == retrieves_before
+    assert contextualize_llm_calls["n"] == 0
+    assert gen_llm_calls["n"] == 1 and reflect_calls["n"] == 1
+
+    # 3) Simulate generation bump on an unrelated invoice (Layer 1 cleared):
+    #    Repeating with grown_history MUST hit Layer 2 (`llm:{sha256(prompt)}`) with 0 gen & 0 RAGAS calls!
+    ans_store.clear()
+    out3 = runner.ask(question, history=grown_history)
+    assert out3["answer"] == large_answer
+    assert out3["answer_source"] == "cache"
+    assert contextualize_llm_calls["n"] == 0
+    assert gen_llm_calls["n"] == 1 and reflect_calls["n"] == 1
+    assert len(ans_store) == 1  # Layer 1 repopulated
+
+
+from core_agents.rag_agents.rag import answer_from_context as _real_answer_from_context  # noqa: E402

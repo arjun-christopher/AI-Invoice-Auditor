@@ -25,7 +25,7 @@ Think of Qdrant as a **meaning-based library index card catalog**:
 .
 ├── integrations/
 │   └── vector_store.py               # get_client, ensure_collection, replace_invoice_points, search, count_points
-├── agents/rag_agents/
+├── core_agents/rag_agents/
 │   ├── chunking.py                   # Builds dual invoice + report text documents and deterministic uuid5 IndexChunks
 │   └── rag.py                        # retrieve() embeds query ("search_query") -> vector_store.search() -> optional rerank
 ├── workflows/
@@ -102,23 +102,35 @@ What happens when a reviewer corrects an invoice and re-validates it, and the up
 
 ### E. Hybrid Dense + Official Qdrant BM25 RRF Retrieval & Counting (`search`, `count_points`)
 - **`search(vector, top_k, query_text=None, ..., score_threshold=None, hybrid=True)`:**
-  - Supports filtering by `invoice_id`, `invoice_ids` (`MatchAny`), case-insensitive `vendor`, `invoice_no`, `po_number`, `vendor_id`, `source_type`, and `status`.
+  - Supports filtering by `invoice_id`, `invoice_ids` (`MatchAny`), case-insensitive `vendor`, `invoice_no`, `po_number`, `vendor_id`, `file_names`, `source_type`, `language`, and `status`.
   - When `hybrid=True` and `query_text` is provided (and the collection supports `"bm25"`), encodes the query via `embed_bm25_query()` (`Qdrant/bm25` `query_embed`) and runs Qdrant **Prefetch + Reciprocal Rank Fusion (`Fusion.RRF`)** combining dense cosine search (gated by `score_threshold`) with Official Qdrant BM25 sparse search. Falls back cleanly to dense-only search on legacy collections or errors.
+  - When `vector is None` (e.g., AWS Bedrock `embed:search_query` outage), runs **offline `Qdrant/bm25` sparse-only search** (`using="bm25"`) against indexed points (or returns `[]` cleanly if no sparse terms/vectors are available) without corrupting the 1,024-dim dense vector space.
 - **`count_points(invoice_id=None)`:** Returns exact point count (`exact=True`) for the entire collection (displayed in the **Audit Assistant → Sidebar → Search Index** expander via `GET /admin/index-stats`) or for one specific invoice.
 
 ---
 
 ## 5. Configuration & Edge-Case Handling
 
-| Environment Variable / Setting | Default | Purpose |
-|---|---|---|
-| `QDRANT_URL` | `http://qdrant:6333` | Internal Docker service URL (`:memory:` in unit tests). |
-| `QDRANT_COLLECTION` | `invoices` | Active collection name. Change this when migrating to a new embedding model dimension. |
-| `EMBEDDING_MODEL` | *(required; `.env.example`: `bedrock/cohere.embed-english-v3`)* | Embedding model used for both indexing (`search_document`) and querying (`search_query`). |
-| `EMBEDDING_DIM` | `1024` | Expected vector dimension checked at startup by `ensure_collection()`. |
-| `rag.chunk_size` / `rag.chunk_overlap` | `800` / `120` chars | Contextual chunk window settings in `config/pipeline.yaml`. |
-| `rag.top_k` / `rag.rerank_top_n` | `12` / `5` | Hybrid retrieval depth before optional Bedrock reranking. |
-| `rag.hybrid_search` / `rag.min_dense_score` | `true` / `0.20` | Enables Dense+Sparse RRF fusion and global dense cosine similarity floor. |
+### `.env` Variables — Sample Values & How to Fill Each
+
+| Environment Variable / Setting | Default | Sample `.env` Value | What It Is For & How to Fill It |
+|---|---|---|---|
+| `QDRANT_URL` | `http://qdrant:6333` | `http://qdrant:6333` *(Compose)* / `http://127.0.0.1:6333` *(host)* | **Qdrant HTTP endpoint.** Set automatically to `http://qdrant:6333` inside `compose.yaml` (never use `localhost` inside containers; unit tests use `:memory:`). |
+| `QDRANT_COLLECTION` | `invoices` | `invoices` | **Active Qdrant collection name.** Keep `invoices` by default; change to a fresh name (e.g. `invoices_titan_1536`) whenever switching to an embedding model with a different dimension, then run `POST /admin/reindex`. |
+| `EMBEDDING_MODEL` | *(required)* | `bedrock/cohere.embed-english-v3` | **Primary dense embedding model** used for indexing (`search_document`) and querying (`search_query`). |
+| `EMBEDDING_DIM` | `1024` | `1024` *(Cohere)* or `1536` *(Titan v1)* | **Vector size verified at startup** by `ensure_collection()`. Must exactly match the output dimension of `EMBEDDING_MODEL`. |
+| `OLLAMA_EMBEDDING_MODEL` | `""` | `ollama/snowflake-arctic-embed2` | **Optional local 1024-dim multilingual fallback embedding model.** Automatically indexes into an isolated `<QDRANT_COLLECTION>_ollama_1024` collection so it never clashes with Bedrock Cohere vectors. |
+| `rag.chunk_size` / `rag.chunk_overlap` | `800` / `120` chars | `800` / `120` *(in `config/pipeline.yaml`)* | Contextual chunk window size and overlap. |
+| `rag.top_k` / `rag.rerank_top_n` | `12` / `5` | `12` / `5` *(in `config/pipeline.yaml`)* | Hybrid retrieval depth before optional Bedrock reranking. |
+| `rag.hybrid_search` / `rag.min_dense_score` | `true` / `0.20` | `true` / `0.20` *(in `config/pipeline.yaml`)* | Enables Dense+BM25 RRF fusion and global cosine similarity floor. |
+
+**Sample `.env` Block:**
+```dotenv
+QDRANT_COLLECTION=invoices
+EMBEDDING_MODEL=bedrock/cohere.embed-english-v3
+EMBEDDING_DIM=1024
+OLLAMA_EMBEDDING_MODEL=ollama/snowflake-arctic-embed2
+```
 
 | Edge Case / Failure Scenario | Exact System Behavior |
 |---|---|
@@ -127,9 +139,10 @@ What happens when a reviewer corrects an invoice and re-validates it, and the up
 | Corrected invoice shrinks from 3 chunks down to 1 | `replace_invoice_points()` deletes all old points for `invoice_id` first → `count_points(invoice_id)` drops cleanly `3 → 1` with zero stale chunks! |
 | Massive invoice produces `> 128` chunks (e.g., 140 chunks) | Automatically splits into `128 + 12` batched `upsert` calls (`UPSERT_BATCH = 128`). |
 | `qdrant_data` volume deleted (`down -v`) or corrupted | PostgreSQL still holds 100% of extracted/translated text and reports; clicking **Rebuild Search Index** (`POST /admin/reindex`) restores Qdrant completely. |
+| Dense query embedding (`embed:search_query`) fails during Bedrock outage | `core_agents/rag_agents/rag.py → retrieve()` catches the embedding error and passes `vector=None` to `vector_store.search()`, falling back to offline `Qdrant/bm25` sparse search plus read-only PostgreSQL SQL context (`fetch_sql_context`). |
 | Qdrant temporarily unreachable during indexing | Invoice final decision is already committed in PostgreSQL; `index_status` is set to `'index_failed'` so it can be re-indexed later without losing the approval! |
 
-### Corporate Log Collection & Index Telemetry (`logs/qdrant/`)
+### Structured Log Collection & Index Telemetry (`logs/qdrant/`)
 - Qdrant emits collection, storage, and `actix_web` HTTP logs to container stdout/stderr (Spec 8.1).
 - On `docker compose up -d`, `integrations/log_collector.py` automatically strips ANSI escapes and ASCII banners, suppresses routine `200 OK` `/readyz` probes, condenses vector HTTP requests with latency (`duration_ms`), and records read-only collection health telemetry (`readyz`, `collections`, `status`, `points`, `segments`) in real time into **`logs/qdrant/<YYYY-MM-DD_HH-MM-SS>.log`** and **`logs/system/<YYYY-MM-DD_HH-MM-SS>.log`** (see [Logging & Real-Time Observability](logging_and_observability.md)).
 
@@ -137,7 +150,7 @@ What happens when a reviewer corrects an invoice and re-validates it, and the up
 
 ## 6. Automated Tests & Grouped Logs
 
-- **Offline Unit Suite (6 tests, real `:memory:` Qdrant engine):** [tests/unit/test_qdrant_store.py](../../tests/unit/test_qdrant_store.py) → [tests/unit/test_qdrant_store.log](../../tests/unit/test_qdrant_store.log)
+- **Offline Unit Suite (8 tests, real `:memory:` Qdrant engine):** [tests/unit/test_qdrant_store.py](../../tests/unit/test_qdrant_store.py) → [tests/unit/test_qdrant_store.log](../../tests/unit/test_qdrant_store.log)
 - **Live Qdrant Container Suite (3 tests against `:6333`):** [tests/integration/test_qdrant_live.py](../../tests/integration/test_qdrant_live.py) → [tests/integration/test_qdrant_live.log](../../tests/integration/test_qdrant_live.log)
 
 ### Complete Test Coverage Table
@@ -149,7 +162,8 @@ What happens when a reviewer corrects an invoice and re-validates it, and the up
 | Unit | 3 | `test_replace_invoice_points_rejects_mismatched_lengths` | Verifies mismatched `len(chunks) != len(vectors)` raises `ValueError`. |
 | Unit | 4 | `test_search_filtering_by_invoice_id_vendor_and_similarity_ranking` | Tests unfiltered cosine ranking, `invoice_id` filter isolation, `vendor` filter isolation, and exact `count_points()`. |
 | Unit | 5 | `test_replace_invoice_points_handles_large_batches_over_128` | Upserts `140` points (`> UPSERT_BATCH = 128`) and verifies exact stored count `140`. |
-| Unit | 6 | `test_hybrid_rrf_search_metadata_filters_and_score_threshold` | Proves hybrid Dense + Official `Qdrant/bm25` RRF ranks exact invoice/discrepancy matches first even with identical dense vectors, verifies case-insensitive `vendor`/`po_number`/`status` filters, and verifies `score_threshold` noise gating. |
+| Unit | 6 | `test_hybrid_rrf_search_metadata_filters_and_score_threshold` | Proves hybrid Dense + Official `Qdrant/bm25` RRF ranks exact invoice/discrepancy matches first even with identical dense vectors, verifies case-insensitive `vendor`/`language` plus `source_type`/`po_number`/`status` filters, and verifies `score_threshold` noise gating. |
+| Unit | 7 | `test_sparse_only_bm25_search_when_dense_vector_unavailable` | Verifies `search(None, query_text=...)` falls back to offline `Qdrant/bm25` sparse-only search (and returns `[]` cleanly when `query_text` is empty) when dense query embeddings are unavailable. |
 | Live | 1 | `test_qdrant_collection_payload_indexes_and_dim_guard` | Creates an isolated temp collection on live Qdrant `:6333`, confirms sparse `bm25` vector + expanded keyword payload indexes (`invoice_id`, `language`, `source_type`, `vendor`, `invoice_no`, `po_number`, `vendor_id`, `status`), and triggers live dim guard. |
 | Live | 2 | `test_qdrant_chunk_upsert_filtered_search_and_shrink_replace` | Runs real `chunking.py` → `replace_invoice_points()` → filtered `search()` → shrink replace (`2 → 1` points) on live Qdrant. |
 | Live | 3 | `test_qdrant_live_readyz_endpoint` | Confirms `GET http://127.0.0.1:6333/readyz` returns HTTP `200 'all shards are ready'`. |
@@ -169,8 +183,37 @@ What happens when a reviewer corrects an invoice and re-validates it, and the up
 2026-11-20 04:55:32 | INFO    | test_qdrant_live |   GET http://127.0.0.1:6333/readyz -> 200 'all shards are ready'
 ```
 
-### How to Run
+### Manual Verification & Copy-Paste Commands
+
+| URL | Method | Purpose |
+|---|---|---|
+| `http://localhost:6333/readyz` · `/healthz` | `GET` | Qdrant readiness & liveness HTTP probes (`200 all shards are ready`) |
+| `http://localhost:6333/collections` | `GET` | List all Qdrant collections (e.g. `invoices`, `invoices_ollama_1024`) |
+| `http://localhost:6333/collections/invoices` | `GET` | Inspect dense vector dimension, sparse BM25 config, point count & 10 keyword payload indexes |
+| `http://localhost:6333/dashboard` | `GET` | Built-in Qdrant Web UI for inspecting collections & stored invoice chunk payloads |
+| `http://localhost:8000/admin/index-stats` | `GET` | Agent-reported Qdrant collection point count |
+
+```bash
+# Health, collection list & hybrid index schema/point counts
+curl -s http://localhost:6333/readyz && echo
+curl -s http://localhost:6333/collections | python3 -m json.tool
+curl -s http://localhost:6333/collections/invoices | python3 -m json.tool
+curl -s http://localhost:8000/admin/index-stats | python3 -m json.tool
+```
+
+### How to Run Automated Tests
 
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_qdrant_store.py tests/integration/test_qdrant_live.py -v
 ```
+
+---
+
+## 7. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **API Key Auth & TLS** | Qdrant runs without an API key or TLS over the internal container network. | Enable `QDRANT__SERVICE__API_KEY` + HTTPS when deploying Qdrant outside a single private bridge network. |
+| **Collection Snapshots & Backup** | Index is rebuildable from PostgreSQL via `POST /admin/reindex`, which requires re-embedding all documents. | Schedule Qdrant collection snapshots to object storage for fast recovery on large (>100k chunk) deployments. |
+| **Scalar Quantization & HNSW Tuning** | Uses default float32 dense vectors and default HNSW parameters. | Enable `int8` scalar quantization and tunable `hnsw_ef` search params to cut RAM usage by ~4x at scale. |
+| **Multi-Tenant Partitioning** | Single collection (`invoices`) shared across all uploaded documents. | Add a `tenant_id` keyword payload index (`is_tenant=true`) to isolate organizations cleanly inside one collection. |

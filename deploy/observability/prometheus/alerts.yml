@@ -1,0 +1,79 @@
+# Golden Signal & AI SLO Alert Rules for AI Invoice Auditor
+
+groups:
+  - name: ai_invoice_auditor_slo_alerts
+    interval: 30s
+    rules:
+      - alert: InvoiceAuditorTargetDown
+        expr: up{job=~"agent|mock-erp"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.service }} is unreachable by Prometheus"
+          description: "Prometheus failed to scrape {{ $labels.service }} ({{ $labels.instance }}) for over 1 minute."
+
+      - alert: InvoiceAuditorHighHttp5xxRate
+        expr: >-
+          (
+            sum by (service) (rate(invoice_auditor_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum by (service) (rate(invoice_auditor_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP 5xx error rate on {{ $labels.service }}"
+          description: "More than 5% of HTTP requests on {{ $labels.service }} returned 5xx over the last 5 minutes."
+
+      - alert: InvoiceAuditorHighQueryLatencyP95
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(invoice_auditor_http_request_duration_seconds_bucket{service="agent",route=~"/query.*"}[10m]))
+          ) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Audit Assistant p95 latency exceeded 10 seconds"
+          description: "POST /query p95 latency is above 10s. Check Langfuse trace waterfall for Bedrock/Qdrant/RAGAS bottlenecks."
+
+      - alert: InvoiceAuditorLLMFailoverSpike
+        expr: >-
+          (
+            sum(rate(invoice_auditor_llm_calls_total{failover="true"}[5m]))
+            /
+            clamp_min(sum(rate(invoice_auditor_llm_calls_total[5m])), 0.001)
+          ) > 0.10
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated LLM failover rate (>10%)"
+          description: "More than 10% of LLM calls triggered failover (Bedrock fallback or local Ollama). Verify AWS Bedrock quotas/health."
+
+      - alert: InvoiceAuditorLowRAGQuality
+        expr: >-
+          (
+            sum(rate(invoice_auditor_rag_reflection_score_sum[15m]))
+            /
+            clamp_min(sum(rate(invoice_auditor_rag_reflection_score_count[15m])), 0.001)
+          ) < 0.70
+          and sum(increase(invoice_auditor_rag_reflection_score_count[15m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RAGAS reflection average dropped below 0.70 SLO"
+          description: "Inspect recent audit_assistant.query traces in Langfuse Cloud for retrieval or faithfulness drift."
+
+      - alert: InvoiceAuditorGuardrailBlockSpike
+        expr: sum(increase(invoice_auditor_guardrail_checks_total{decision=~"block|flag"}[5m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spike in Responsible AI guardrail blocks/flags"
+          description: "More than 5 guardrail block/flag events detected in 5 minutes. Inspect logs/guardrails/ and Langfuse guardrail spans."

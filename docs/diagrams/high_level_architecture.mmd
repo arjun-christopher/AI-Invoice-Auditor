@@ -1,44 +1,52 @@
 flowchart TB
-    %% ==================== EXTERNAL INPUTS ====================
-    USER["Finance Auditor / User<br/>Browser (http://localhost:8501)"]
-    VOL[("Host Bind Volumes (:rw)<br/>./data/ (PDF, DOCX, PNG, JSON)<br/>./outputs/reports/ (vN.json, vN.html)")]
-    CFG["Config & Governance (:ro)<br/>rules.yaml · pipeline.yaml<br/>11 YAML Personas · prompts/*.md"]
+    classDef mandatory fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef mandatoryData fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+    classDef optional fill:#fffbeb,stroke:#d97706,stroke-width:1.8px,stroke-dasharray:6 4,color:#0f172a
+    classDef optionalObs fill:#f5f3ff,stroke:#7c3aed,stroke-width:1.8px,stroke-dasharray:6 4,color:#0f172a
+    classDef platform fill:#f0fdfa,stroke:#0d9488,stroke-width:1.8px,stroke-dasharray:6 4,color:#0f172a
 
-    %% ==================== DOCKER BRIDGE NETWORK ====================
-    subgraph NET["Docker Compose Bridge Network: audit-net (6 Services · Non-Root)"]
-        direction TB
+    USER["Auditor Browser / API<br/>[MANDATORY] :8501 · :8000"]:::mandatory
+    DATA["Host Files & Config<br/>[MANDATORY] ./data · ./config"]:::mandatory
+    EMAIL["Email IMAP / Webhooks<br/>[OPTIONAL] IMAP_ENABLED"]:::optional
+    EXT["External A2A / MCP<br/>[OPTIONAL] HMAC / JWT"]:::optionalObs
 
-        UI["streamlit-ui (v2.0.2 · :8501)<br/>Dashboard · Review · Documents · Audit Assistant"]
-        ERP["mock-erp (v2.0.2 · :8001 -> :8000)<br/>Read-Only ERP API (/po, /vendor, /sku)"]
+    subgraph CORE["Docker Compose Core 6 [MANDATORY · audit-net · Non-Root]"]
+        UI["streamlit-ui:v2.0.2<br/>:8501 · HITL Dashboard"]:::mandatory
+        AGENT["agent:v2.3.1 (:8000)<br/>LangGraph · Google ADK · A2A · FastMCP · Guardrails"]:::mandatory
+        ERP["mock-erp:v2.0.2<br/>:8001 -> :8000 · ERP API"]:::mandatory
+        PG[("postgres:16 (:5432)<br/>Audit · Checkpoints · ERP")]:::mandatoryData
+        QD[("qdrant:v1.17.1 (:6333)<br/>Hybrid Vector Index")]:::mandatoryData
+        RD[("redis:7 (:6379 · No Vol)<br/>256MB LRU Cache")]:::mandatoryData
 
-        subgraph AGENT["agent (v2.1.0 · :8000) — FastAPI (16 Routes) · FolderMonitor (3s) · LiteLLM Router"]
-            direction TB
-            SG1["1. Ingestion Subgraph<br/>BLAKE3 Dedup -> Extract (PDF/DOCX/OCR)<br/>Lang Detect & Translate -> Decimal JSON"]
-            SG2["2. Validation & HITL Subgraph<br/>Corrections Overlay -> Data & ERP (+ LLM)<br/>JSON/HTML5/PDF Reports -> HITL interrupt() (<=3)"]
-            SG3["3. Indexing Subgraph<br/>Contextual Chunks (uuid5)<br/>Dense 1024-d + BM25 Sparse -> Upsert"]
-            SG4["4. Query / Audit Assistant Subgraph (POST /query)<br/>Built-in Help | Redis Cache -> Router -> Guarded RO SQL  OR  Hybrid RAG + RAGAS Triad"]
-
-            SG1 --> SG2 --> SG3
-        end
-
-        PG[("postgres:16 (:5432 · pgdata)<br/>Durable System of Record<br/>audit.* | agent.* | erp.* (3 Roles)")]
-        QD[("qdrant:v1.17.1 (:6333 · qdrant_data)<br/>Derived Hybrid Vector Index<br/>Dense Cosine + BM25 RRF (Rebuildable)")]
-        RD[("redis:7 (:6379 · No Volume)<br/>Ephemeral 256MB LRU Cache<br/>Q&A / LLM Cache + rag:generation")]
-
-        UI -->|"HTTP API (Upload, HITL, HTML/PDF, Q&A)"| AGENT
-        UI -->|"RO SQL (audit_reader)"| PG
-        AGENT -->|"HTTP Only (Strict Service Boundary)"| ERP
-        ERP -->|"RO SQL (erp_service)"| PG
-        AGENT -->|"R/W audit.* & agent.* / RO SQL"| PG
-        AGENT <-->|"Hybrid Upsert & Search"| QD
-        AGENT <-->|"Cache & Gen Counter"| RD
+        UI --> AGENT
+        UI --> PG
+        AGENT --> ERP --> PG
+        AGENT --> PG
+        AGENT <--> QD
+        AGENT <--> RD
     end
 
-    %% ==================== EXTERNAL CLOUD AI ====================
-    AWS["AWS Bedrock (External Cloud AI)<br/>Chat: Haiku 4.5 · Command R+ · Nova 2 Lite<br/>Embed & Rerank: Cohere Embed v3 · Titan v1 · Rerank 3.5"]
+    subgraph OPT_PROFILES["Compose Add-On Profiles [OPTIONAL]"]
+        OL["ollama/ollama:0.40.22<br/>--profile ollama · Local Failover"]:::optional
+        PR["prom/prometheus:v3.17.0<br/>--profile observability · :9090"]:::optionalObs
+        GR["grafana/grafana:13.3.3<br/>--profile observability · :3000"]:::optionalObs
+        LC["Host Log Collector<br/>./logs/* (Compose Only)"]:::optional
+        PR -.-> AGENT & ERP
+        GR -.-> PR
+    end
 
-    %% ==================== EXTERNAL FLOWS ====================
-    USER -->|"HTTP :8501"| UI
-    VOL <-->|"Bind Mount :rw"| AGENT
-    CFG -->|"Bind Mount :ro"| AGENT
-    AGENT -->|"HTTPS via LiteLLM Failover"| AWS
+    AWS["AWS Bedrock<br/>[PRIMARY AI] Cloud AI (or use Local Ollama)"]:::mandatoryData
+    LF["Langfuse Cloud<br/>[OPTIONAL] AI Tracing"]:::optionalObs
+    LK["Lakera Guard v2<br/>[OPTIONAL] Cloud RAI Guard"]:::optional
+
+    CICD["GitHub Actions CI/CD [OPTIONAL]<br/>.github/workflows/cicd.yml -> scripts/ci.sh (12 Jobs)"]:::platform
+    K8S["Kubernetes Helm + HPA + Self-Healing [OPTIONAL]<br/>helm/ · Basic HPAs · Probes · Helm --atomic Rollback"]:::platform
+
+    USER --> UI
+    DATA <--> AGENT
+    EMAIL -.-> AGENT
+    EXT -.-> AGENT
+    AGENT --> AWS
+    AGENT -.-> OL & LF & LK
+    CICD -.-> CORE & K8S
+    CORE -.-> K8S

@@ -1,12 +1,12 @@
-"""Unit tests for Corporate Logging, Stdout Formatters, and Real-Time Log Collector.
+"""Unit tests for Structured Logging, Stdout Formatters, and Real-Time Log Collector.
 
 Verifies:
   1. All 8 requested log categories exist and write datetime-named log files
      (YYYY-MM-DD_HH-MM-SS.log) under logs/<category>/.
   2. CategoryLogWriter collision handling, UTC midnight daily rotation,
-     size-based rotation, retention cap, and corporate header/footer banners.
+     size-based rotation, retention cap, and session header/footer banners.
   3. Service-specific native log parsers (agent, mock-erp, streamlit, redis,
-     postgres, qdrant) normalize cleanly to corporate pipe-delimited format.
+     postgres, qdrant) normalize cleanly to unified pipe-delimited format.
   4. Noise suppression (routine 200 OK /health, /health/live, /_stcore/health,
      /readyz, Qdrant ASCII art, Docker exec_* churn) while preserving 4xx/5xx,
      degraded probes, unhealthy events, and OOM/die alerts.
@@ -44,6 +44,7 @@ DATETIME_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d{2})?\.
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture module test logs into the paired grouped log file."""
     with capture_logs_to(__file__, logger_names=("test_log_collector",)) as path:
         log.info("=== START: Corporate Logging & Real-Time Log Collector Unit Tests ===")
         yield path
@@ -51,17 +52,23 @@ def _grouped_log():
 
 
 def test_all_eight_category_subfolders_and_gitkeep_exist():
-    log.info("--- [1/7] Verify all 8 category subfolders exist under logs/ from repo root ---")
-    expected = ("system", "docker", "agent", "mock-erp", "streamlit", "redis", "postgres", "qdrant")
+    """Verify `lc.CATEGORIES` matches the 11 log folders under `logs/` and each has `.gitkeep`."""
+    log.info("--- [1/7] Verify all 11 category subfolders (8 core + mcp + a2a + guardrails) exist under logs/ from repo root ---")
+    expected = ("system", "docker", "agent", "mcp", "a2a", "guardrails", "mock-erp", "streamlit", "redis", "postgres", "qdrant")
     assert lc.CATEGORIES == expected
     for cat in expected:
         folder = ROOT / "logs" / cat
         assert folder.is_dir(), f"Missing category directory: {folder}"
         assert (folder / ".gitkeep").is_file(), f"Missing .gitkeep in {folder}"
-    log.info("PASS [1/7]: All 8 log category folders verified under logs/")
+    log.info("PASS [1/7]: All 11 log category folders verified under logs/")
 
 
 def test_category_log_writer_datetime_naming_rotation_and_retention(tmp_path: Path):
+    """Verify `CategoryLogWriter` timestamp naming, size/daily rotation, retention cap, and dedup.
+
+    Writes records across synthetic UTC timestamps to trigger size rotation, midnight rollover,
+    pruning to `max_files=2`, session banner output, and `_01` same-second collision suffixing.
+    """
     log.info("--- [2/7] CategoryLogWriter datetime naming, daily/size rotation, and retention cap ---")
     t0 = datetime(2026, 11, 23, 10, 15, 0, tzinfo=UTC)
     writer = lc.CategoryLogWriter(tmp_path, "agent", max_bytes=450, max_files=2, session_dt=t0)
@@ -98,8 +105,9 @@ def test_category_log_writer_datetime_naming_rotation_and_retention(tmp_path: Pa
 
 
 def test_native_parsers_across_all_six_services():
+    """Verify `normalize_service_line` parses agent, mock-erp, streamlit, redis, postgres, and qdrant logs."""
     log.info("--- [3/7] Native log parsers for agent, mock-erp, streamlit, redis, postgres, qdrant ---")
-    # Agent (corporate + legacy)
+    # Agent (structured + legacy)
     rec_ag_corp = lc.normalize_service_line(
         "agent",
         "2026-11-23T10:00:01.123456Z 2026-11-23T10:00:01.123Z | INFO    | agent        | api.http                  | method=POST path=/upload status=200 duration_ms=12.4",
@@ -171,6 +179,7 @@ def test_native_parsers_across_all_six_services():
 
 
 def test_noise_filtering_and_docker_event_normalization():
+    """Verify routine 200 health probes and exec churn drop while 503 probes and lifecycle events stay."""
     log.info("--- [4/7] Routine healthcheck noise suppressed; degraded probes & Docker lifecycle preserved ---")
     # Suppressed noise
     assert lc.normalize_service_line("mock-erp", '2026-11-23T10:00:00Z INFO:     127.0.0.1:50000 - "GET /health HTTP/1.1" 200 OK') is None
@@ -189,19 +198,20 @@ def test_noise_filtering_and_docker_event_normalization():
 
     rec_unhealthy, mirror_u = lc.normalize_docker_event({
         "Type": "container", "Action": "health_status: unhealthy", "time": 1795428000,
-        "Actor": {"Attributes": {"name": "agent", "image": "agent:v2.1.0"}},
+        "Actor": {"Attributes": {"name": "agent", "image": "agent:v2.2.1"}},
     })
     assert rec_unhealthy is not None and rec_unhealthy.level == "ERROR" and mirror_u is True
 
     rec_start, mirror_s = lc.normalize_docker_event({
         "Type": "container", "Action": "start", "time": 1795428001,
-        "Actor": {"Attributes": {"name": "agent", "image": "agent:v2.1.0"}},
+        "Actor": {"Attributes": {"name": "agent", "image": "agent:v2.2.1"}},
     })
     assert rec_start is not None and rec_start.level == "INFO" and mirror_s is True
     log.info("PASS [4/7]: Noise suppression and Docker event severity mapping verified")
 
 
 def test_defensive_secret_redaction_in_agent_and_collector():
+    """Verify both `sanitize_log_message` and `lc.redact_secrets` mask DSN passwords, AWS keys, and secrets."""
     log.info("--- [5/7] Secret redaction in config/logging_utils.py and scripts/log_collector.py ---")
     sample = (
         "connect postgresql://agent_app:S3cr3t!Pass@postgres:5432/db "
@@ -219,6 +229,7 @@ def test_defensive_secret_redaction_in_agent_and_collector():
 
 
 def test_logging_json_config_and_streamlit_logger_idempotency():
+    """Verify `config/logging.json` settings, `UtcFormatter` redaction, and idempotent Streamlit loggers."""
     log.info("--- [6/7] config/logging.json dictConfig + UtcFormatter + streamlit_ui/lib/logging_utils.py ---")
     cfg = json.loads((ROOT / "config" / "logging.json").read_text(encoding="utf-8"))
     assert cfg["handlers"]["stdout"]["stream"] == "ext://sys.stdout"
@@ -252,6 +263,11 @@ def test_logging_json_config_and_streamlit_logger_idempotency():
 
 
 def test_snapshot_mode_writes_all_eight_categories_and_survives_unreachable_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify `LogCollector.run_once()` writes all 11 categories when one backend service is down.
+
+    Mocks Docker CLI and HTTP health/stats endpoints with Redis unreachable, then asserts all
+    category files exist with valid headers, health summaries, and mirrored MCP/A2A/guardrail logs.
+    """
     log.info("--- [7/7] LogCollector --once snapshot mode across all 8 categories (with 1 service degraded) ---")
 
     def fake_run_cmd(cmd: list[str], *, timeout: float = 5.0):
@@ -259,7 +275,7 @@ def test_snapshot_mode_writes_all_eight_categories_and_survives_unreachable_serv
             return subprocess.CompletedProcess(cmd, 0, "engine=28.0.0 api=1.48 os=linux/amd64\n", "")
         if cmd[:3] == ["docker", "ps", "-a"]:
             rows = [
-                json.dumps({"Names": "agent", "Image": "agent:v2.1.0", "State": "running", "Status": "Up 2 hours (healthy)"}),
+                json.dumps({"Names": "agent", "Image": "agent:v2.2.1", "State": "running", "Status": "Up 2 hours (healthy)"}),
                 json.dumps({"Names": "postgres", "Image": "postgres:16", "State": "running", "Status": "Up 2 hours (healthy)"}),
             ]
             return subprocess.CompletedProcess(cmd, 0, "\n".join(rows) + "\n", "")
@@ -279,6 +295,15 @@ def test_snapshot_mode_writes_all_eight_categories_and_survives_unreachable_serv
                 return subprocess.CompletedProcess(cmd, 1, "", "Error: container redis paused")
             if target == "postgres":
                 return subprocess.CompletedProcess(cmd, 0, "2026-11-23T08:21:27.042Z 2026-11-23 08:21:27.042 UTC [1] LOG:  database system is ready\n", "")
+            if target == "agent":
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    "2026-11-23T08:21:47.100Z 2026-11-23T08:21:47.100Z | INFO    | agent        | mcp.audit                 | event=mcp_tool_call server=mcp-rag tool=rag.retrieve_chunks agent=retrieval_agent status=ok duration_ms=12.4\n"
+                    "2026-11-23T08:21:47.200Z 2026-11-23T08:21:47.200Z | INFO    | agent        | a2a.audit                 | event=a2a_task_complete agent=adk-rag-agent skill=answer_audit_query status=completed duration_ms=42.1\n"
+                    "2026-11-23T08:21:47.300Z 2026-11-23T08:21:47.300Z | WARNING | agent        | guardrails.audit          | event=guardrail_blocked stage=query_input decision=block detector=local categories=prompt_attack findings=1\n",
+                    "",
+                )
             return subprocess.CompletedProcess(cmd, 0, f"2026-11-23T08:21:47.100Z 2026-11-23 08:21:47,100 INFO {target} started cleanly\n", "")
         if cmd[:3] == ["docker", "exec", "redis"]:
             return subprocess.CompletedProcess(cmd, 1, "", "container unreachable")
@@ -323,10 +348,14 @@ def test_snapshot_mode_writes_all_eight_categories_and_survives_unreachable_serv
     assert "audit_invoices=7" in paths["postgres"].read_text(encoding="utf-8")
     assert "points=18" in paths["qdrant"].read_text(encoding="utf-8")
     assert "docker.stats" in paths["docker"].read_text(encoding="utf-8")
-    log.info("PASS [7/7]: Snapshot mode wrote all 8 datetime log files cleanly with graceful degraded-service handling")
+    assert "event=mcp_tool_call" in paths["mcp"].read_text(encoding="utf-8")
+    assert "event=a2a_task_complete" in paths["a2a"].read_text(encoding="utf-8")
+    assert "event=guardrail_blocked" in paths["guardrails"].read_text(encoding="utf-8")
+    log.info("PASS [7/7]: Snapshot mode wrote all 11 datetime log files cleanly with MCP + A2A + Guardrails mirroring & graceful degraded-service handling")
 
 
 def test_docker_multiplexed_stream_decoder_and_api_stats_formatter():
+    """Verify Docker 8-byte multiplexed frame decoding across partial chunks and `/stats` formatting."""
     log.info("--- [8/8] Docker Engine multiplexed stream decoder & /stats JSON formatter ---")
     import io
     import struct

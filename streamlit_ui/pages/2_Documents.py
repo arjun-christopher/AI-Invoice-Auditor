@@ -24,6 +24,7 @@ if choices.empty:
     st.stop()
 
 def _document_label(row: dict) -> str:
+    """Format an invoice row for the selector dropdown with reference, vendor, status, and timestamp."""
     parts = [str(row.get("invoice_no") or row.get("file_name") or row.get("invoice_id") or "-")]
     vendor = str(row.get("vendor_name") or "").strip()
     if vendor:
@@ -50,6 +51,8 @@ inv = db.invoice(invoice_id)
 if inv is None:
     st.stop()
 
+reports = db.reports(invoice_id)
+
 # ---- Status & Financial Summary Strip ----
 with st.container(border=True):
     c1, c2, c3, c4 = st.columns(4, gap="small")
@@ -61,12 +64,13 @@ with st.container(border=True):
         st.caption(f"Decision note: {inv['final_decision_reason']}")
     if inv.get("error_message"):
         st.error(f"{views.format_status(inv.get('status'))} at step {inv.get('error_step')}: {inv['error_message']}")
+    if reports:
+        views.guardrail_alert_banner(reports[0])
 
 # ---- End-to-End Dossier Tabs ----
 tab_reports, tab_doc_data, tab_trail = st.tabs(["Reports", "Document & Parsed Data", "Audit Trail"])
 
 with tab_reports:
-    reports = db.reports(invoice_id)
     if not reports:
         st.info("No report yet (the invoice failed before validation or is still being processed).")
     for i, report in enumerate(reports):

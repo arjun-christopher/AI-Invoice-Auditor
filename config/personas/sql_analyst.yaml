@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Read-Only Audit SQL Analyst Agent
-# Used by: agents/rag_agents/sql_tool.py (generate_sql)
+# Used by: core_agents/rag_agents/sql_tool.py (generate_sql)
 # =============================================================
 
 name: "Audit SQL Analyst"

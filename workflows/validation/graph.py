@@ -23,12 +23,18 @@ from langgraph.graph import END, START, StateGraph
 from workflows.common import ok_or_fail
 from workflows.state import ValidationState
 from workflows.validation import nodes as n
-from agents.domain import InvoiceStatus
+from core_agents.domain import InvoiceStatus
 
 VFAIL = "validation_failed"
 
 
 def build_validation_graph():
+    """Assemble and compile the validation + HITL ``StateGraph`` over ``ValidationState``.
+
+    Wires preparation, data validation, ERP business validation, report generation, the
+    ``human_decision`` interrupt pause, bounded manual-review feedback looping back to
+    ``prepare_validation``, finalization, and the shared ``validation_failed`` error sink.
+    """
     g = StateGraph(ValidationState)
 
     g.add_node("prepare_validation", n.prepare_validation)
@@ -41,6 +47,7 @@ def build_validation_graph():
     g.add_node(VFAIL, n.validation_failed)
 
     def ok(next_node: str):
+        """Return a router sending healthy states to ``next_node`` and ``VALIDATION_ERROR`` states to ``VFAIL``."""
         return ok_or_fail(next_node, VFAIL, fail_value=InvoiceStatus.VALIDATION_ERROR)
 
     g.add_edge(START, "prepare_validation")

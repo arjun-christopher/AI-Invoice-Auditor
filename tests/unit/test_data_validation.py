@@ -4,7 +4,7 @@ Invoice Data Validation Agent (Spec 3.4).
 Sub-services verified:
   1. config/rules.py         (Rules & Pipeline loading, validation, deviation_pct,
                               action_for fail-safe fallback, constraint rejection)
-  2. agents/data_validation  (all 8 deterministic data checks: required header fields,
+  2. core_agents/data_validation  (all 8 deterministic data checks: required header fields,
                               line items presence & required fields, invalid_data_type,
                               accepted currencies, per-line arithmetic, subtotal/total
                               arithmetic & rounding tolerance, future/inverted dates,
@@ -24,8 +24,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from agents.data_validation import validate_invoice_data
-from agents.domain import Action, ExtractedInvoice
+from core_agents.data_validation import validate_invoice_data
+from core_agents.domain import Action, ExtractedInvoice
 from config.rules import deviation_pct, load_pipeline, load_pipeline_from, load_rules
 from integrations import llm
 from tests.conftest import CLEAN_INVOICE
@@ -36,13 +36,15 @@ log = logging.getLogger("test_data_validation")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
-    with capture_logs_to(__file__, logger_names=("test_data_validation", "agents.data_validation", "config.rules")) as path:
+    """Capture module, validation, and config rule logs into test_data_validation.log."""
+    with capture_logs_to(__file__, logger_names=("test_data_validation", "core_agents.data_validation", "config.rules")) as path:
         log.info("=== START: rules.yaml, pipeline.yaml & Data Validation Agent Unit Tests ===")
         yield path
         log.info("=== END: rules.yaml, pipeline.yaml & Data Validation Agent Unit Tests ===")
 
 
 def _clean_invoice(**header_overrides) -> ExtractedInvoice:
+    """Build a valid `ExtractedInvoice` copy from `CLEAN_INVOICE` with optional header overrides."""
     data = copy.deepcopy(CLEAN_INVOICE)
     data["header"]["vendor_id"] = "VEND-004"
     data["header"].update(header_overrides)
@@ -50,6 +52,11 @@ def _clean_invoice(**header_overrides) -> ExtractedInvoice:
 
 
 def test_rules_yaml_and_pipeline_yaml_load_and_validate():
+    """Verify `rules.yaml` and `pipeline.yaml` load with expected currencies, tolerances, and actions.
+
+    Checks accepted currencies, currency symbol mappings, decimal tolerance thresholds, validation
+    policies, review cycle limits, and fail-safe `MANUAL_REVIEW` fallback for unknown check codes.
+    """
     log.info("--- [1/10] Loading and validating config/rules.yaml and config/pipeline.yaml ---")
     rules = load_rules()
     pipeline = load_pipeline()
@@ -78,6 +85,11 @@ def test_rules_yaml_and_pipeline_yaml_load_and_validate():
 
 
 def test_pipeline_yaml_rejects_invalid_constraints_and_unknown_keys(tmp_path: Path):
+    """Verify `load_pipeline_from` rejects invalid RAG bounds and unrecognized top-level keys.
+
+    Writes temporary YAML files with `chunk_overlap == chunk_size`, `rerank_top_n > top_k`, and an
+    unknown setting, asserting each raises a Pydantic `ValidationError`.
+    """
     log.info("--- [2/10] Pipeline schema rejects bad RAG constraints and unknown keys ---")
     base = load_pipeline().model_dump(mode="json")
 
@@ -105,6 +117,7 @@ def test_pipeline_yaml_rejects_invalid_constraints_and_unknown_keys(tmp_path: Pa
 
 
 def test_deviation_pct_exact_decimal_math():
+    """Verify `deviation_pct` computes exact signed `Decimal` percentages including zero references."""
     log.info("--- [3/10] deviation_pct signed decimal calculations including zero reference ---")
     cases = [
         (Decimal("105"), Decimal("100"), Decimal("5.0000")),
@@ -121,6 +134,7 @@ def test_deviation_pct_exact_decimal_math():
 
 
 def test_clean_invoice_produces_zero_findings():
+    """Verify a complete, arithmetically valid invoice with high OCR confidence yields no findings."""
     log.info("--- [4/10] Clean invoice passes all data validation checks ---")
     inv = _clean_invoice()
     findings = validate_invoice_data(inv, load_rules(), load_pipeline(), ocr_confidence=92.5)
@@ -130,6 +144,11 @@ def test_clean_invoice_produces_zero_findings():
 
 
 def test_missing_required_header_and_line_fields():
+    """Verify missing header/line fields produce `FLAG` findings and empty line items trigger review.
+
+    Clears required header and line-item values to check `missing_required_field` entries, then
+    empties `line_items` to verify `no_line_items` escalates to `Action.MANUAL_REVIEW`.
+    """
     log.info("--- [5/10] Missing required header fields, missing line fields, and empty line items ---")
     rules, pipe = load_rules(), load_pipeline()
 
@@ -157,6 +176,7 @@ def test_missing_required_header_and_line_fields():
 
 
 def test_invalid_data_type_and_invalid_currency():
+    """Verify unaccepted currencies trigger `REJECT` and `extras.invalid_fields` trigger `FLAG`."""
     log.info("--- [6/10] Unreadable invalid_fields (flag) and unaccepted currency (reject) ---")
     rules, pipe = load_rules(), load_pipeline()
     data = copy.deepcopy(CLEAN_INVOICE)
@@ -174,6 +194,11 @@ def test_invalid_data_type_and_invalid_currency():
 
 
 def test_arithmetic_checks_and_rounding_tolerance_boundary():
+    """Verify line, subtotal, and total arithmetic checks honor the 0.05 rounding tolerance boundary.
+
+    Confirms deltas within `<= 0.05` pass without findings while larger discrepancies emit
+    `line_total_mismatch`, `subtotal_mismatch`, and `total_mismatch` with `Action.MANUAL_REVIEW`.
+    """
     log.info("--- [7/10] Per-line, subtotal, and total arithmetic checks with 0.05 tolerance boundary ---")
     rules, pipe = load_rules(), load_pipeline()
 
@@ -199,6 +224,7 @@ def test_arithmetic_checks_and_rounding_tolerance_boundary():
 
 
 def test_total_mismatch_when_subtotal_missing_uses_lines_sum():
+    """Verify grand-total validation sums line items when `header.subtotal` is omitted."""
     log.info("--- [8/10] Total check falls back to sum(line_items) when header.subtotal is None ---")
     rules, pipe = load_rules(), load_pipeline()
     data = copy.deepcopy(CLEAN_INVOICE)
@@ -209,6 +235,7 @@ def test_total_mismatch_when_subtotal_missing_uses_lines_sum():
 
 
 def test_date_validations_future_and_due_before_invoice():
+    """Verify future `invoice_date` and `due_date < invoice_date` both emit `invalid_dates` flags."""
     log.info("--- [9/10] Date validation catches future invoice_date and due_date < invoice_date ---")
     rules, pipe = load_rules(), load_pipeline()
     future = date.today() + timedelta(days=10)
@@ -224,6 +251,7 @@ def test_date_validations_future_and_due_before_invoice():
 
 
 def test_ocr_confidence_threshold_boundary():
+    """Verify OCR confidence boundary passes at 60.0 and emits `low_ocr_confidence` flag at 59.9."""
     log.info("--- [10/10] OCR confidence check boundary (<60 flagged, >=60 passes) ---")
     rules, pipe = load_rules(), load_pipeline()
     inv = _clean_invoice()
@@ -240,6 +268,14 @@ def test_ocr_confidence_threshold_boundary():
 def test_llm_semantic_review_adds_sanitized_findings_clamps_actions_and_fails_soft(
     monkeypatch: pytest.MonkeyPatch,
 ):
+    """Verify hybrid LLM semantic validation sanitizes output, supports opt-out, and fails soft.
+
+    Tests three paths by patching `llm.complete_json`:
+      1. Sanitizes overlong check codes, clamps disallowed `reject` actions to `flag`, drops
+         duplicates and blank messages, and coerces out-of-range line numbers to `None`.
+      2. Skips calling the LLM entirely when `use_llm=False`.
+      3. Preserves deterministic findings when the LLM call raises a runtime error.
+    """
     log.info("--- [11/11] Hybrid LLM semantic review: sanitization, action clamping, dedupe, cap & fail-soft ---")
     rules, pipe = load_rules(), load_pipeline()
     inv = _clean_invoice()

@@ -7,6 +7,7 @@
 # `-u` would leak into the postgres entrypoint and break it.
 set -eo pipefail
 
+# Verify all three ERP seed JSON files are mounted before opening a psql session.
 DIR=/erp_data
 for f in vendors.json sku_master.json po_records.json; do
   if [ ! -f "$DIR/$f" ]; then
@@ -15,6 +16,7 @@ for f in vendors.json sku_master.json po_records.json; do
   fi
 done
 
+# Load each JSON file into a psql variable and expand its array into the normalized erp tables.
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<SQL
 \set vendors \`cat $DIR/vendors.json\`
 \set skus \`cat $DIR/sku_master.json\`
@@ -39,4 +41,5 @@ FROM jsonb_array_elements(:'pos'::jsonb) AS p,
      jsonb_array_elements(p->'line_items') WITH ORDINALITY AS li(item, n);
 SQL
 
+# Log the total number of purchase orders seeded for startup verification.
 echo "ERP seed loaded: $(psql -tA -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT count(*) FROM erp.purchase_orders') purchase orders"

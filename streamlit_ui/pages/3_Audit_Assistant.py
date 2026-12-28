@@ -30,9 +30,18 @@ def _commit_pending_if_done() -> views.QueryJob | None:
         log.warning("event=query_failed error=%s", str(error)[:160])
         st.session_state.history.append({"role": "assistant", "error": error})
     else:
-        log.info("event=query_completed source=%s", meta or "unknown")
+        log.info("event=query_completed source=%s trace_id=%s", meta or "unknown", job.trace_id or "-")
+        blocked = job.guardrail_blocked
+        if blocked and st.session_state.history and st.session_state.history[-1].get("role") == "user":
+            st.session_state.history[-1]["guardrail_blocked"] = True
         st.session_state.history.append(
-            {"role": "assistant", "content": answer or "No answer available.", "meta": meta}
+            {
+                "role": "assistant",
+                "content": answer or "No answer available.",
+                "meta": meta,
+                "trace_id": job.trace_id,
+                "guardrail_blocked": blocked,
+            }
         )
     st.session_state["pending_query"] = None
     return None
@@ -101,7 +110,7 @@ if pending_job is not None:
             st.rerun(scope="app")
             return
         with st.chat_message("assistant", avatar=views.chat_avatar("assistant")):
-            st.markdown(views.processing_indicator_html("Analyzing audit records..."), unsafe_allow_html=True)
+            st.markdown(views.processing_indicator_html(still_running.status_text), unsafe_allow_html=True)
 
     _poll_pending_query()
 
@@ -114,7 +123,10 @@ if question and pending_job is None:
     prior_history = [
         {"role": str(t["role"]), "content": str(t["content"])[:4000]}
         for t in st.session_state.history
-        if t.get("role") in ("user", "assistant") and t.get("content") and not t.get("error")
+        if t.get("role") in ("user", "assistant")
+        and t.get("content")
+        and not t.get("error")
+        and not t.get("guardrail_blocked")
     ][-10:]
     log.info(
         "event=query_dispatched chars=%d history_turns=%d has_invoice_filter=%s has_vendor_filter=%s",

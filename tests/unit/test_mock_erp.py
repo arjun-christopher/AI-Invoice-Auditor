@@ -40,6 +40,7 @@ ERP_DATA_DIR = ROOT / "data" / "ERP_mockdata"
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture module test logs into the paired grouped log file."""
     with capture_logs_to(__file__, logger_names=("test_mock_erp",)) as path:
         log.info("=== START: Mock-ERP Service & ERP Seed Data Unit Tests ===")
         yield path
@@ -47,6 +48,7 @@ def _grouped_log():
 
 
 def _load_seed() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load raw vendor, SKU, and purchase-order seed lists from `data/ERP_mockdata/*.json`."""
     vendors = json.loads((ERP_DATA_DIR / "vendors.json").read_text(encoding="utf-8"))
     skus = json.loads((ERP_DATA_DIR / "sku_master.json").read_text(encoding="utf-8"))
     pos = json.loads((ERP_DATA_DIR / "po_records.json").read_text(encoding="utf-8"))
@@ -55,7 +57,11 @@ def _load_seed() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[
 
 @pytest.fixture(scope="module")
 def mock_erp_modules():
-    """Load mock_erp/{models,db,main}.py in isolation so root main.py is never shadowed."""
+    """Load `mock_erp/{models,db,main}.py` in isolation so root `main.py` is never shadowed.
+
+    Temporarily prepends `mock_erp/` to `sys.path`, imports `models`, `db`, and `main`, yields the
+    module triple, and restores `sys.path` and `sys.modules` on teardown.
+    """
     saved_path = list(sys.path)
     saved_mods = {k: sys.modules.get(k) for k in ("models", "db", "mock_erp_app_main")}
     sys.path.insert(0, str(MOCK_ERP_DIR))
@@ -81,7 +87,11 @@ def mock_erp_modules():
 
 @pytest.fixture
 def erp_client(mock_erp_modules, monkeypatch: pytest.MonkeyPatch):
-    """FastAPI TestClient over mock_erp.app backed by in-memory seed JSON data."""
+    """Build a FastAPI `TestClient` over `mock_erp.app` backed by in-memory seed JSON data.
+
+    Monkeypatches `erp_db` pool and query functions against Pydantic models built from the seed
+    files, yielding `(client, state, erp_db, erp_models)` where `state["db_ok"]` toggles health.
+    """
     erp_models, erp_db, erp_main = mock_erp_modules
     vendors_raw, skus_raw, pos_raw = _load_seed()
 
@@ -115,6 +125,7 @@ def erp_client(mock_erp_modules, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_erp_seed_json_referential_integrity():
+    """Verify all 6 POs reference existing vendors and SKUs with positive amounts and 3-char currencies."""
     log.info("--- [1/6] ERP mockdata JSON referential integrity (POs -> Vendors & SKUs) ---")
     vendors, skus, pos = _load_seed()
     vendor_ids = {v["vendor_id"] for v in vendors}
@@ -133,6 +144,7 @@ def test_erp_seed_json_referential_integrity():
 
 
 def test_mock_erp_health_endpoint_ok_and_degraded(erp_client):
+    """Verify `GET /health` returns 200 when Postgres ping succeeds and 503 when it fails."""
     log.info("--- [2/6] GET /health returns 200 when Postgres ok and 503 when degraded ---")
     client, state, _, _ = erp_client
     r_ok = client.get("/health")
@@ -146,6 +158,7 @@ def test_mock_erp_health_endpoint_ok_and_degraded(erp_client):
 
 
 def test_mock_erp_po_lookup_exact_normalized_and_404(erp_client):
+    """Verify `GET /po/{po_number}` matches exact, case/space/hyphen-normalized POs and returns 404."""
     log.info("--- [3/6] GET /po/{po_number}: exact, case/space-insensitive, and 404 ---")
     client, _, _, _ = erp_client
     for query_po in ("PO-1004", "po-1004", "PO 1004", "po1004"):
@@ -162,6 +175,7 @@ def test_mock_erp_po_lookup_exact_normalized_and_404(erp_client):
 
 
 def test_mock_erp_vendor_and_sku_lookups_and_404(erp_client):
+    """Verify case-insensitive `GET /vendor/{vendor_id}` and `GET /sku/{item_code}` plus 404 responses."""
     log.info("--- [4/6] GET /vendor/{vendor_id} and GET /sku/{item_code} (200 & 404) ---")
     client, _, _, _ = erp_client
 
@@ -177,6 +191,7 @@ def test_mock_erp_vendor_and_sku_lookups_and_404(erp_client):
 
 
 def test_mock_erp_list_endpoints_for_dashboard(erp_client):
+    """Verify `GET /pos`, `GET /vendors`, and `GET /skus` return exact seed record counts."""
     log.info("--- [5/6] GET /pos, /vendors, /skus full list endpoints ---")
     client, _, _, _ = erp_client
     pos = client.get("/pos").json()
@@ -188,6 +203,7 @@ def test_mock_erp_list_endpoints_for_dashboard(erp_client):
 
 
 def test_mock_erp_dsn_url_encoding(erp_client, monkeypatch: pytest.MonkeyPatch):
+    """Verify `mock_erp/db.py::_dsn()` percent-encodes reserved characters in `ERP_DB_PASSWORD`."""
     log.info("--- [6/6] mock_erp/db.py _dsn() safely URL-encodes special password characters ---")
     _, _, erp_db, _ = erp_client
     monkeypatch.setenv("ERP_DB_USER", "erp_service")

@@ -57,6 +57,7 @@ DOMAIN_GUARDRAILS: dict[str, list[str]] = {
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture test and config logger output into a per-module log file for this suite."""
     with capture_logs_to(__file__, logger_names=("test_personas", "config")) as path:
         log.info("=== START: Persona YAML & Prompt Template Unit Tests ===")
         yield path
@@ -64,6 +65,7 @@ def _grouped_log():
 
 
 def test_persona_directory_contains_only_expected_yaml_files():
+    """Verify ``personas_dir`` contains exactly the 11 expected ``.yaml`` files and no ``.md`` files."""
     personas_dir = get_settings().personas_dir
     yaml_names = sorted(p.stem for p in personas_dir.glob("*.yaml"))
     md_files = list(personas_dir.glob("*.md"))
@@ -78,6 +80,12 @@ def test_persona_directory_contains_only_expected_yaml_files():
 
 @pytest.mark.parametrize("persona_name", EXPECTED_PERSONAS)
 def test_load_and_render_persona_yaml(persona_name: str):
+    """Validate schema fields, rendered sections, immutability, and guardrails for one persona.
+
+    Loads ``persona_name`` from YAML into a frozen ``Persona`` model, checks required prompt
+    headings, asserts attribute mutation raises ``ValidationError``, and verifies every
+    domain-specific keyword listed in ``DOMAIN_GUARDRAILS`` appears in the rendered text.
+    """
     p = prompts.load_persona(persona_name)
     rendered = prompts.persona(persona_name)
 
@@ -114,6 +122,7 @@ def test_load_and_render_persona_yaml(persona_name: str):
 
 
 def test_persona_loader_caches_results():
+    """Verify ``load_persona()`` and ``persona()`` return identical cached objects on repeat calls."""
     first_model = prompts.load_persona("translator")
     second_model = prompts.load_persona("translator")
     first_text = prompts.persona("translator")
@@ -125,6 +134,11 @@ def test_persona_loader_caches_results():
 
 
 def test_persona_loader_error_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify loader error paths for missing files, non-mapping YAML, and missing required keys.
+
+    Points ``CONFIG_DIR`` to a temporary directory, clears LRU caches before and after, and
+    asserts ``FileNotFoundError``, ``ValueError``, and ``ValidationError`` are raised as expected.
+    """
     settings = get_settings()
     bad_dir = tmp_path / "personas"
     bad_dir.mkdir()
@@ -157,6 +171,11 @@ def test_persona_loader_error_handling(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 def test_prompt_templates_render_without_inline_persona():
+    """Verify no prompt markdown retains ``{{ persona }}`` and all 11 templates render cleanly.
+
+    Scans every ``.md`` template in ``prompts_dir`` for stale inline persona placeholders,
+    then renders each template with representative arguments under Jinja ``StrictUndefined``.
+    """
     prompts_dir = get_settings().prompts_dir
     for md_path in sorted(prompts_dir.glob("*.md")):
         raw = md_path.read_text(encoding="utf-8")

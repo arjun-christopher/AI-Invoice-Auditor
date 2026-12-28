@@ -1,5 +1,7 @@
 # AI Invoice Auditor: full stack.
-#   COMPOSE_BAKE=true docker compose up --build -d
+#   Start core 6 services:        COMPOSE_BAKE=true docker compose up --build -d
+#   Tear down core + all profiles (including audit-net):
+#                                 docker compose --profile '*' down -v
 #
 # Rules this file follows (spec section 8.4):
 #   * No secret values here. ${VAR:?} reads them from .env at runtime and
@@ -22,8 +24,11 @@ networks:
     driver: bridge
 
 volumes:
-  pgdata:        # system of record: checkpoints, ERP data, audit trail
-  qdrant_data:   # derived RAG index (rebuildable from Postgres)
+  pgdata:          # system of record: checkpoints, ERP data, audit trail
+  qdrant_data:     # derived RAG index (rebuildable from Postgres)
+  ollama_data:     # cached local Ollama fallback models (used with --profile ollama)
+  prometheus_data: # Prometheus TSDB metrics storage (used with --profile observability)
+  grafana_data:    # Grafana dashboards & user settings (used with --profile observability)
   # Redis has NO volume on purpose: it is an ephemeral cache.
 
 services:
@@ -119,6 +124,7 @@ services:
       ERP_DB_USER: ${ERP_DB_USER:?}
       ERP_DB_PASSWORD: ${ERP_DB_PASSWORD:?}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
     ports:
       - "8001:8000"   # host 8001 -> container 8000. Inside the network use mock-erp:8000
     depends_on:
@@ -138,11 +144,11 @@ services:
     container_name: agent
     build:
       context: .
-      dockerfile: agents/Dockerfile
+      dockerfile: core_agents/Dockerfile
       args:
-        TESS_LANGS: ${TESS_LANGS:-eng spa deu fra}
+        TESS_LANGS: ${TESS_LANGS:-eng spa deu fra ita nld}
         APP_UID: ${APP_UID:-10001}
-    image: agent:v2.1.0
+    image: agent:v2.3.1
     restart: unless-stopped
     environment:
       POSTGRES_HOST: postgres
@@ -156,14 +162,15 @@ services:
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-invoices}
       REDIS_URL: redis://redis:6379/0
       ERP_BASE_URL: http://mock-erp:8000
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
-      AWS_REGION_NAME: ${AWS_REGION_NAME:?}
+      AWS_REGION_NAME: ${AWS_REGION_NAME:-us-east-1}
       LLM_REASONING_MODEL: ${LLM_REASONING_MODEL:?}
       LLM_TRANSLATION_MODEL: ${LLM_TRANSLATION_MODEL:?}
       LLM_RAG_MODEL: ${LLM_RAG_MODEL:?}
       LLM_FAST_MODEL: ${LLM_FAST_MODEL:?}
+      LLM_VISION_MODEL: ${LLM_VISION_MODEL:-}
       LLM_CHAT_FALLBACKS: ${LLM_CHAT_FALLBACKS:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:?}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
@@ -172,12 +179,103 @@ services:
       LLM_ROUTING_STRATEGY: ${LLM_ROUTING_STRATEGY:-latency-based-routing}
       LLM_ALLOWED_FAILS: ${LLM_ALLOWED_FAILS:-2}
       LLM_COOLDOWN_SECONDS: ${LLM_COOLDOWN_SECONDS:-60}
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-}
+      LLM_OLLAMA_TRANSLATION_MODEL: ${LLM_OLLAMA_TRANSLATION_MODEL:-}
+      LLM_OLLAMA_FALLBACK_MODEL: ${LLM_OLLAMA_FALLBACK_MODEL:-}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-}
+      OLLAMA_AUTO_SETUP: ${OLLAMA_AUTO_SETUP:-true}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-240}
       POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-3}
       MAX_CONCURRENT_INVOICES: ${MAX_CONCURRENT_INVOICES:-2}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       STREAMLIT_URL: http://streamlit-ui:8501
       LOG_COLLECTOR_ENABLED: ${LOG_COLLECTOR_ENABLED:-true}
       LOG_METRICS_INTERVAL_SECONDS: ${LOG_METRICS_INTERVAL_SECONDS:-60}
+      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_FALLBACK_LOCAL: ${MCP_FALLBACK_LOCAL:-true}
+      MCP_DOCUMENT_URL: ${MCP_DOCUMENT_URL:-http://127.0.0.1:8000/mcp/v1/document}
+      MCP_VALIDATION_URL: ${MCP_VALIDATION_URL:-http://127.0.0.1:8000/mcp/v1/validation}
+      MCP_RAG_URL: ${MCP_RAG_URL:-http://127.0.0.1:8000/mcp/v1/rag}
+      MCP_TIMEOUT_FAST_SECONDS: ${MCP_TIMEOUT_FAST_SECONDS:-10}
+      MCP_TIMEOUT_ERP_SECONDS: ${MCP_TIMEOUT_ERP_SECONDS:-15}
+      MCP_TIMEOUT_LLM_SECONDS: ${MCP_TIMEOUT_LLM_SECONDS:-300}
+      MCP_TIMEOUT_HEAVY_SECONDS: ${MCP_TIMEOUT_HEAVY_SECONDS:-300}
+      MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
+      A2A_ENABLED: ${A2A_ENABLED:-true}
+      A2A_VALIDATION_ENABLED: ${A2A_VALIDATION_ENABLED:-true}
+      A2A_RAG_ENABLED: ${A2A_RAG_ENABLED:-true}
+      A2A_FALLBACK_LOCAL: ${A2A_FALLBACK_LOCAL:-true}
+      A2A_ORCHESTRATOR_URL: ${A2A_ORCHESTRATOR_URL:-http://127.0.0.1:8000/a2a/v1/orchestrator}
+      A2A_VALIDATION_URL: ${A2A_VALIDATION_URL:-http://127.0.0.1:8000/a2a/v1/validation}
+      A2A_RAG_URL: ${A2A_RAG_URL:-http://127.0.0.1:8000/a2a/v1/rag}
+      A2A_PUBLIC_BASE_URL: ${A2A_PUBLIC_BASE_URL:-}
+      A2A_SERVE_AGENTS: ${A2A_SERVE_AGENTS:-orchestrator,validation,rag}
+      A2A_AUTH_MODE: ${A2A_AUTH_MODE:-hmac}
+      A2A_SERVICE_SECRET: ${A2A_SERVICE_SECRET:-}
+      A2A_JWT_JWKS_URL: ${A2A_JWT_JWKS_URL:-}
+      A2A_JWT_PUBLIC_KEY: ${A2A_JWT_PUBLIC_KEY:-}
+      A2A_JWT_ISSUER: ${A2A_JWT_ISSUER:-invoice-auditor}
+      A2A_PUSH_NOTIFICATIONS_ENABLED: ${A2A_PUSH_NOTIFICATIONS_ENABLED:-true}
+      A2A_PUSH_ALLOWED_HOSTS: ${A2A_PUSH_ALLOWED_HOSTS:-}
+      A2A_PUSH_DEFAULT_URL: ${A2A_PUSH_DEFAULT_URL:-}
+      A2A_PUSH_DEFAULT_TOKEN: ${A2A_PUSH_DEFAULT_TOKEN:-}
+      A2A_PUSH_TIMEOUT_SECONDS: ${A2A_PUSH_TIMEOUT_SECONDS:-5}
+      A2A_PUSH_MAX_RETRIES: ${A2A_PUSH_MAX_RETRIES:-3}
+      A2A_PUSH_MAX_SUBSCRIPTIONS: ${A2A_PUSH_MAX_SUBSCRIPTIONS:-50}
+      A2A_PUSH_MAX_PAYLOAD_BYTES: ${A2A_PUSH_MAX_PAYLOAD_BYTES:-262144}
+      A2A_PUSH_RATE_LIMIT_PER_MIN: ${A2A_PUSH_RATE_LIMIT_PER_MIN:-60}
+      A2A_MAX_REQUEST_BYTES: ${A2A_MAX_REQUEST_BYTES:-2097152}
+      A2A_MAX_CONCURRENT_TASKS: ${A2A_MAX_CONCURRENT_TASKS:-8}
+      A2A_TIMEOUT_DISCOVERY_SECONDS: ${A2A_TIMEOUT_DISCOVERY_SECONDS:-5}
+      A2A_TIMEOUT_VALIDATION_SECONDS: ${A2A_TIMEOUT_VALIDATION_SECONDS:-120}
+      A2A_TIMEOUT_RAG_SECONDS: ${A2A_TIMEOUT_RAG_SECONDS:-90}
+      A2A_STREAM_HEARTBEAT_SECONDS: ${A2A_STREAM_HEARTBEAT_SECONDS:-15}
+      A2A_TASK_RETENTION_HOURS: ${A2A_TASK_RETENTION_HOURS:-168}
+      A2A_CARD_CACHE_TTL_SECONDS: ${A2A_CARD_CACHE_TTL_SECONDS:-300}
+      IMAP_ENABLED: ${IMAP_ENABLED:-false}
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-993}
+      IMAP_USE_SSL: ${IMAP_USE_SSL:-true}
+      IMAP_STARTTLS: ${IMAP_STARTTLS:-false}
+      IMAP_ALLOW_INSECURE: ${IMAP_ALLOW_INSECURE:-false}
+      IMAP_USERNAME: ${IMAP_USERNAME:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+      IMAP_FOLDER: ${IMAP_FOLDER:-INBOX}
+      IMAP_INCLUDE_SPAM: ${IMAP_INCLUDE_SPAM:-false}
+      IMAP_SPAM_FOLDER: ${IMAP_SPAM_FOLDER:-}
+      IMAP_POLL_INTERVAL_SECONDS: ${IMAP_POLL_INTERVAL_SECONDS:-10}
+      IMAP_IDLE_ENABLED: ${IMAP_IDLE_ENABLED:-true}
+      IMAP_IDLE_TIMEOUT_SECONDS: ${IMAP_IDLE_TIMEOUT_SECONDS:-240}
+      IMAP_BATCH_LIMIT: ${IMAP_BATCH_LIMIT:-100}
+      IMAP_TIMEOUT_SECONDS: ${IMAP_TIMEOUT_SECONDS:-30}
+      IMAP_CONNECTIONS_PER_ACCOUNT: ${IMAP_CONNECTIONS_PER_ACCOUNT:-4}
+      IMAP_FETCH_CRITERIA: ${IMAP_FETCH_CRITERIA:-UNSEEN}
+      IMAP_MARK_SEEN_ON_INVOICE: ${IMAP_MARK_SEEN_ON_INVOICE:-true}
+      IMAP_MARK_SEEN_ON_TERMINAL: ${IMAP_MARK_SEEN_ON_TERMINAL:-false}
+      IMAP_PROCESSED_FOLDER: ${IMAP_PROCESSED_FOLDER:-}
+      IMAP_DISCARDED_FOLDER: ${IMAP_DISCARDED_FOLDER:-}
+      IMAP_NORMALIZE_TO_PDF: ${IMAP_NORMALIZE_TO_PDF:-false}
+      IMAP_MAX_RETRIES: ${IMAP_MAX_RETRIES:-5}
+      IMAP_ACCOUNTS_JSON: ${IMAP_ACCOUNTS_JSON:-}
+      EMAIL_MAX_WORKERS: ${EMAIL_MAX_WORKERS:-16}
+      EMAIL_MAX_IN_FLIGHT: ${EMAIL_MAX_IN_FLIGHT:-256}
+      EMAIL_DEDUP_CACHE_SIZE: ${EMAIL_DEDUP_CACHE_SIZE:-50000}
+      EMAIL_WEBHOOK_SECRET: ${EMAIL_WEBHOOK_SECRET:-}
+      GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
+      LAKERA_GUARD_API_KEY: ${LAKERA_GUARD_API_KEY:-}
+      LAKERA_GUARD_PROJECT_ID: ${LAKERA_GUARD_PROJECT_ID:-}
+      LAKERA_GUARD_URL: ${LAKERA_GUARD_URL:-https://api.lakera.ai/v2/guard}
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-true}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+      LANGFUSE_ENVIRONMENT: ${LANGFUSE_ENVIRONMENT:-development}
+      LANGFUSE_CAPTURE_CONTENT: ${LANGFUSE_CAPTURE_CONTENT:-masked}
+      LANGFUSE_SAMPLE_RATE: ${LANGFUSE_SAMPLE_RATE:-1.0}
+      LANGFUSE_TIMEOUT_SECONDS: ${LANGFUSE_TIMEOUT_SECONDS:-5}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     group_add:
       - "${DOCKER_GID:-988}"
     volumes:
@@ -224,6 +322,7 @@ services:
       READER_DB_PASSWORD: ${READER_DB_PASSWORD:?}
       AGENT_URL: http://agent:8000
       ERP_URL: http://mock-erp:8000
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "8501:8501"
@@ -239,6 +338,93 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # --------------------------------------------------- ollama (optional fallback)
+  # Opt-in containerized Ollama on systems without host Ollama (or Linux host
+  # Ollama bound to 127.0.0.1 only):
+  #   docker compose --profile ollama up -d
+  #   docker compose --profile '*' down -v   # tear down core + all profiles & audit-net
+  # AWS Bedrock remains primary; agent auto-discovers http://ollama:11434 (or
+  # http://host.docker.internal:11434) and pulls configured fallback models on startup.
+  ollama:
+    container_name: ollama
+    profiles: ["ollama"]
+    image: ollama/ollama:0.40.22
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # --------------------------------------------- prometheus (opt-in profile)
+  # Opt-in metrics and dashboards stack (keeps default 6-container
+  # stack untouched while enabling live Prometheus + Grafana with one flag):
+  #   docker compose --profile observability up -d
+  #   docker compose --profile '*' down -v   # tear down core + all profiles & audit-net
+  prometheus:
+    container_name: prometheus
+    profiles: ["observability"]
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./deploy/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      agent:
+        condition: service_healthy
+      mock-erp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [audit-net]
+    logging: *default-logging
+
+  # ------------------------------------------------ grafana (opt-in profile)
+  grafana:
+    container_name: grafana
+    profiles: ["observability"]
+    image: grafana/grafana:13.3.3
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ai_invoice_auditor_overview.json
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
       start_period: 20s
     networks: [audit-net]
     logging: *default-logging

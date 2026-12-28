@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1120" width="1600" height="1120" role="img" aria-labelledby="lg-title lg-desc">
-  <title id="lg-title">AI Invoice Auditor — LangGraph Orchestration Diagram</title>
-  <desc id="lg-desc">Complete LangGraph workflow diagram showing the Main Graph router and all four compiled subgraphs: Ingestion, Validation and HITL, Indexing, and Query (SQL and Hybrid RAG).</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1236" width="1600" height="1236" role="img" aria-labelledby="lg-title lg-desc">
+  <title id="lg-title">AI Invoice Auditor — LangGraph Orchestration Diagram (Mandatory Core &amp; Optional Runtime Hooks)</title>
+  <desc id="lg-desc">Complete LangGraph workflow diagram showing the Main Graph router (exposed as A2A lg-invoice-auditor), all four compiled subgraphs (42 functional nodes), and clear distinction between mandatory core execution paths and optional opt-in / fail-open runtime hooks (EmailMonitor IMAP/Webhooks, A2A ADK delegation, Langfuse Cloud + Prometheus/Grafana, Lakera Guard v2, Ollama failover, and Kubernetes HPA + singleton monitor).</desc>
 
   <defs>
     <style>
@@ -42,11 +42,11 @@
   </defs>
 
   <!-- Canvas -->
-  <rect x="0" y="0" width="1600" height="1120" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1600" height="1236" fill="#f8fafc"/>
 
   <!-- ==================== HEADER ==================== -->
   <text x="800" y="38" text-anchor="middle" class="font title">AI Invoice Auditor — LangGraph Orchestration</text>
-  <text x="800" y="59" text-anchor="middle" class="font subtitle">Main Graph (PostgresSaver Checkpointer in agent.* schema) · 4 Compiled Subgraphs · 41 Functional Nodes</text>
+  <text x="800" y="59" text-anchor="middle" class="font subtitle">Mandatory Core Graph (PostgresSaver · 4 Subgraphs · 42 Nodes · FastMCP + Built-In RAI) · Optional Fail-Open Hooks (ADK A2A, Email, Langfuse, Lakera, Ollama, K8s)</text>
 
   <!-- ==================== MAIN GRAPH ROUTER STRIP ==================== -->
   <g filter="url(#shadow)">
@@ -121,7 +121,7 @@
     <rect x="28" y="256" width="760" height="12" fill="#eff6ff"/>
     <line x1="28" y1="268" x2="788" y2="268" stroke="#dbeafe" stroke-width="1"/>
     <text x="46" y="256" class="font panel-title">Subgraph 1: ingestion</text>
-    <text x="770" y="256" text-anchor="end" class="font panel-sub">13 nodes · workflows/ingestion/graph.py</text>
+    <text x="770" y="256" text-anchor="end" class="font panel-sub">14 nodes · workflows/ingestion/graph.py · mcp-document (FastMCP)</text>
 
     <!-- Row 1: compute_checksum -> attach_metadata -> check_duplicate -->
     <rect x="48" y="288" width="154" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
@@ -137,24 +137,29 @@
     <rect x="428" y="288" width="150" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
     <text x="503" y="311" text-anchor="middle" class="font node-text">check_duplicate</text>
 
-    <!-- Fan out from check_duplicate to extract_pdf / extract_docx / extract_image -->
-    <polyline points="480,326 480,350 125,350 125,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
-    <polyline points="494,326 494,350 290,350 290,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
-    <polyline points="508,326 508,350 455,350 455,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <!-- Fan out from check_duplicate to extract_pdf / extract_docx / extract_image / extract_text -->
+    <polyline points="472,326 472,350 103,350 103,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="486,326 486,350 225,350 225,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="500,326 500,350 347,350 347,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="514,326 514,350 469,350 469,375" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
 
-    <rect x="58" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
-    <text x="125" y="401" text-anchor="middle" class="font node-text">extract_pdf</text>
+    <rect x="48" y="378" width="110" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="103" y="401" text-anchor="middle" class="font node-text">extract_pdf</text>
 
-    <rect x="223" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
-    <text x="290" y="401" text-anchor="middle" class="font node-text">extract_docx</text>
+    <rect x="170" y="378" width="110" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="225" y="401" text-anchor="middle" class="font node-text">extract_docx</text>
 
-    <rect x="388" y="378" width="134" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
-    <text x="455" y="401" text-anchor="middle" class="font node-text">extract_image</text>
+    <rect x="292" y="378" width="110" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="347" y="401" text-anchor="middle" class="font node-text">extract_image</text>
+
+    <rect x="414" y="378" width="110" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="469" y="401" text-anchor="middle" class="font node-text">extract_text</text>
 
     <!-- Converge into detect_language -->
-    <polyline points="125,416 125,438 290,438 290,459" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
-    <line x1="290" y1="416" x2="290" y2="459" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
-    <polyline points="455,416 455,438 290,438" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <polyline points="103,416 103,438 290,438 290,459" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-blue)"/>
+    <polyline points="225,416 225,438 290,438" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <polyline points="347,416 347,438 290,438" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <polyline points="469,416 469,438 290,438" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
 
     <!-- Row 3: detect_language -> (optional translate) -> parse_structured -->
     <rect x="210" y="462" width="160" height="38" rx="8" fill="#f8fbff" stroke="#3b82f6" stroke-width="1.3"/>
@@ -234,7 +239,7 @@
     <rect x="28" y="828" width="760" height="12" fill="#f5f3ff"/>
     <line x1="28" y1="840" x2="788" y2="840" stroke="#ddd6fe" stroke-width="1"/>
     <text x="46" y="828" class="font panel-title">Subgraph 3: indexing</text>
-    <text x="770" y="828" text-anchor="end" class="font panel-sub">5 nodes · workflows/indexing/graph.py · failure isolated via index_status</text>
+    <text x="770" y="828" text-anchor="end" class="font panel-sub">5 nodes · workflows/indexing/graph.py · mcp-rag (FastMCP) · failure isolated</text>
 
     <!-- Horizontal 4-node pipeline -->
     <rect x="46" y="864" width="142" height="40" rx="8" fill="#faf5ff" stroke="#7c3aed" stroke-width="1.3"/>
@@ -280,7 +285,12 @@
     <rect x="812" y="256" width="760" height="12" fill="#fffbeb"/>
     <line x1="812" y1="268" x2="1572" y2="268" stroke="#fde68a" stroke-width="1"/>
     <text x="830" y="256" class="font panel-title">Subgraph 2: validation + HITL</text>
-    <text x="1554" y="256" text-anchor="end" class="font panel-sub">8 nodes · workflows/validation/graph.py · max_review_cycles = 3</text>
+    <text x="1554" y="256" text-anchor="end" class="font panel-sub">8 nodes · A2A SSE → Google ADK (fallback: mcp-validation) · max_cycles = 3</text>
+
+    <!-- A2A Delegation highlight frame around data_validation -> business_validation -> generate_report -->
+    <rect x="1008" y="283" width="526" height="53" rx="10" fill="#eef2ff" fill-opacity="0.35" stroke="#6366f1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <rect x="1150" y="273" width="242" height="16" rx="8" fill="#ffffff" stroke="#c7d2fe"/>
+    <text x="1271" y="284" text-anchor="middle" class="font edge-lbl" fill="#4338ca">A2A SSE → ADK adk-validation-agent</text>
 
     <!-- Row 1: prepare_validation -> data_validation -> business_validation -> generate_report -->
     <rect x="832" y="290" width="152" height="40" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
@@ -306,7 +316,7 @@
 
     <rect x="1364" y="382" width="176" height="48" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
     <text x="1452" y="403" text-anchor="middle" class="font node-text" fill="#78350f">human_decision</text>
-    <text x="1452" y="419" text-anchor="middle" class="font node-sub">interrupt() · HITL pause</text>
+    <text x="1452" y="419" text-anchor="middle" class="font node-sub">interrupt() ↔ A2A INPUT_REQUIRED</text>
 
     <!-- Loop back: human_decision -> record_feedback -> prepare_validation -->
     <line x1="1364" y1="406" x2="1159" y2="406" stroke="#2563eb" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
@@ -351,7 +361,7 @@
     <rect x="812" y="578" width="760" height="12" fill="#ecfdf5"/>
     <line x1="812" y1="590" x2="1572" y2="590" stroke="#a7f3d0" stroke-width="1"/>
     <text x="830" y="578" class="font panel-title">Subgraph 4: query (SQL &amp; Hybrid RAG)</text>
-    <text x="1554" y="578" text-anchor="end" class="font panel-sub">14 nodes · workflows/query/graph.py · zero re-extraction</text>
+    <text x="1554" y="578" text-anchor="end" class="font panel-sub">14 nodes · Local fallback (Primary: A2A SSE → ADK adk-rag-agent → mcp-rag)</text>
 
     <!-- Top Entry Row: prepare_query -> check_cache -> route_query -->
     <rect x="832" y="622" width="144" height="38" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.3"/>
@@ -433,7 +443,7 @@
 
     <polyline points="1436,786 1436,716 1337,716" fill="none" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arr-blue)"/>
     <rect x="1394" y="739" width="84" height="16" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
-    <text x="1436" y="750" text-anchor="middle" class="font edge-lbl">retry (&lt; 2)</text>
+    <text x="1436" y="750" text-anchor="middle" class="font edge-lbl">retry (&lt; 3)</text>
 
     <!-- Bottom Terminal Nodes: query_failed | cache_answer | low_confidence -->
     <rect x="832" y="946" width="122" height="36" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
@@ -470,30 +480,53 @@
     <polyline points="893,982 893,996 1100,996" fill="none" stroke="#475569" stroke-width="1.5"/>
   </g>
 
+  <!-- ==================== MANDATORY vs OPTIONAL RUNTIME HOOKS STRIP ==================== -->
+  <g filter="url(#shadow)">
+    <!-- Mandatory Core Runtime Card -->
+    <rect x="28" y="1024" width="516" height="114" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+    <text x="46" y="1047" class="font panel-title" fill="#1e3a8a">Mandatory Core Execution Guarantees</text>
+    <rect x="448" y="1033" width="82" height="18" rx="9" fill="#2563eb"/>
+    <text x="489" y="1045" text-anchor="middle" class="font pill-text" fill="#ffffff">MANDATORY</text>
+    <text x="46" y="1069" class="font node-sub">• Durable Checkpointing: PostgreSQL PostgresSaver (agent.checkpoints) + Advisory Locks</text>
+    <text x="46" y="1087" class="font node-sub">• Built-In @guarded Protection: Deterministic Scanners (&lt;2ms) + Guardrails AI</text>
+    <text x="46" y="1105" class="font node-sub">• Core Stores &amp; AI: Postgres, Mock-ERP (HTTP), Qdrant, Redis LRU &amp; AWS Bedrock</text>
+    <text x="46" y="1123" class="font node-sub">• Ingestion Triggers: Streamlit UI Upload (:8501) + FolderMonitor (./data/incoming)</text>
+
+    <!-- Optional Opt-In / Fail-Open Hooks Card -->
+    <rect x="560" y="1024" width="1012" height="114" rx="12" fill="#fffdf7" stroke="#d97706" stroke-width="1.7" stroke-dasharray="6 4"/>
+    <text x="578" y="1047" class="font panel-title" fill="#92400e">Optional Opt-In &amp; Fail-Open Cross-Cutting Hooks (Core Workflow Runs Cleanly Without Them)</text>
+    <rect x="1484" y="1033" width="74" height="18" rx="9" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="1521" y="1045" text-anchor="middle" class="font pill-text" fill="#92400e">OPTIONAL</text>
+    <text x="578" y="1069" class="font node-sub">• <tspan font-weight="700" fill="#0f172a">Email Trigger (IMAP_ENABLED=false):</tspan> Multi-account EmailMonitor / HMAC webhooks feed directly into Ingestion Subgraph.</text>
+    <text x="578" y="1087" class="font node-sub">• <tspan font-weight="700" fill="#0f172a">A2A → Google ADK Delegation (A2A_ENABLED=true):</tspan> Validation &amp; Query delegate over A2A SSE; A2A_ENABLED=false runs local FastMCP.</text>
+    <text x="578" y="1105" class="font node-sub">• <tspan font-weight="700" fill="#0f172a">Observability &amp; RAI Cloud:</tspan> Langfuse Cloud OTel spans + Prometheus/Grafana (--profile observability) · Lakera Guard v2 (local fallback).</text>
+    <text x="578" y="1123" class="font node-sub">• <tspan font-weight="700" fill="#0f172a">AI Failover &amp; K8s Scale:</tspan> Local Ollama (--profile ollama) if all Bedrock fail · K8s splits agent API (HPA 1→5) &amp; singleton agent-monitor.</text>
+  </g>
+
   <!-- ==================== BOTTOM LEGEND BAR ==================== -->
   <g filter="url(#shadow)">
-    <rect x="28" y="1030" width="1544" height="62" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <rect x="28" y="1154" width="1544" height="60" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
 
-    <line x1="56" y1="1061" x2="94" y2="1061" stroke="#475569" stroke-width="2" marker-end="url(#arr-slate)"/>
-    <text x="104" y="1065" class="font legend-text">Unconditional Edge</text>
+    <line x1="56" y1="1184" x2="94" y2="1184" stroke="#475569" stroke-width="2" marker-end="url(#arr-slate)"/>
+    <text x="104" y="1188" class="font legend-text">Unconditional Edge</text>
 
-    <line x1="254" y1="1061" x2="292" y2="1061" stroke="#2563eb" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
-    <text x="302" y="1065" class="font legend-text">Conditional Route</text>
+    <line x1="254" y1="1184" x2="292" y2="1184" stroke="#2563eb" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-blue)"/>
+    <text x="302" y="1188" class="font legend-text">Conditional Route</text>
 
-    <line x1="448" y1="1061" x2="486" y2="1061" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-red)"/>
-    <text x="496" y="1065" class="font legend-text">Guarded Failure Route</text>
+    <line x1="448" y1="1184" x2="486" y2="1184" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-red)"/>
+    <text x="496" y="1188" class="font legend-text">Guarded Failure Route</text>
 
-    <rect x="668" y="1049" width="24" height="24" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.8"/>
-    <text x="702" y="1065" class="font legend-text">HITL interrupt() / Quality Gate</text>
+    <rect x="668" y="1172" width="24" height="24" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="1.8"/>
+    <text x="702" y="1188" class="font legend-text">HITL interrupt() / Quality Gate</text>
 
-    <rect x="912" y="1049" width="24" height="24" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
-    <text x="946" y="1065" class="font legend-text">Success Terminal Node</text>
+    <rect x="912" y="1172" width="24" height="24" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+    <text x="946" y="1188" class="font legend-text">Success Terminal</text>
 
-    <rect x="1126" y="1049" width="24" height="24" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
-    <text x="1160" y="1065" class="font legend-text">Error Handler Node</text>
+    <rect x="1090" y="1172" width="24" height="24" rx="6" fill="#fffdf7" stroke="#d97706" stroke-width="1.7" stroke-dasharray="4 2"/>
+    <text x="1124" y="1188" class="font legend-text">Optional / Fail-Open Hook</text>
 
-    <rect x="1316" y="1050" width="54" height="22" rx="11" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
-    <text x="1343" y="1064.5" text-anchor="middle" class="font pill-text" fill="#4c1d95">__end__</text>
-    <text x="1380" y="1065" class="font legend-text">Graph Start / End Boundary</text>
+    <rect x="1316" y="1173" width="54" height="22" rx="11" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+    <text x="1343" y="1187.5" text-anchor="middle" class="font pill-text" fill="#4c1d95">__end__</text>
+    <text x="1380" y="1188" class="font legend-text">Graph Start / End Boundary</text>
   </g>
 </svg>

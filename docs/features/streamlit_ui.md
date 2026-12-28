@@ -42,7 +42,7 @@ The dashboard intentionally splits its backend communication into **three clean 
 │   ├── lib/
 │   │   ├── api.py                    # 14 HTTP helpers for agent (:8000) & mock-erp (:8000) (incl. report_html/report_pdf with view) + AgentError wrapper & latency/error logging
 │   │   ├── db.py                     # Read-only Postgres client (audit_reader, auto-reconnect w/ logging, UUID-to-str DataFrames, query functions)
-│   │   ├── logging_utils.py          # Idempotent UTC corporate stdout logger (streamlit_ui.<component>, Spec 8.1 stdout-only)
+│   │   ├── logging_utils.py          # Idempotent UTC stdout logger (streamlit_ui.<component>, Spec 8.1 stdout-only)
 │   │   └── views.py                  # Reusable UI blocks: theme CSS, page_header, status_summary_grid, upload_results_panel, invoice_selector (+ hover '?' help), format_status/status_badge, format_language, live_input_kwargs, QueryJob/start_query_job, fullscreen zoom document_viewer, extracted_fields, report_block, feedback_history
 │   ├── requirements.txt              # Slim 4-package list: streamlit, httpx, psycopg[binary], pandas
 │   ├── Dockerfile                    # 2-stage BuildKit image using pinned uv pip, shared uv-cache & COPY --link (0.0.0.0:8501, 50 MB upload cap, UID 10003)
@@ -89,7 +89,7 @@ flowchart TB
 ### Page 1: `Dashboard.py` — Audit Dashboard (Audit Summary & Invoice Upload)
 - **Unified header & theme:** Applies the light blue-slate theme (`streamlit_ui/.streamlit/config.toml` + `views.apply_theme()`) and renders `AI Invoice Auditor`, page title `Audit Dashboard`, and a crisp one-sentence description via `views.page_header(...)`.
 - **Audit Summary (2×3 tile grid):** Queries `db.status_counts()` and renders a compact 2×3 responsive tile grid via `views.status_summary_grid(counts)` covering `Awaiting Review`, `Approved`, `Rejected`, `Auto Rejected`, `Validation Error`, and `Failed`, paired with a `Total Invoices · N` pill.
-- **Upload New Invoices:** Expanded by default for immediate intake; accepts multiple `.pdf`, `.docx`, `.png`, and `.json` files up to **50 MB per file** (matching backend `MAX_FILE_SIZE_MB=50` and `STREAMLIT_SERVER_MAX_UPLOAD_SIZE=50`).
+- **Upload New Invoices:** Expanded by default for immediate intake; accepts multiple `.pdf`, `.docx`, `.png`, `.txt`, and `.json` files up to **50 MB per file** (matching backend `MAX_FILE_SIZE_MB=50` and `STREAMLIT_SERVER_MAX_UPLOAD_SIZE=50`).
   - **Smart upload ordering:** Sorts selected files with `key=lambda u: not u.name.lower().endswith(".json")` so e-mail metadata `.json` files arrive in `data/incoming/` *before* the invoice attachments—ensuring the folder monitor links sender, subject, and PO hints on the very first pass.
   - **Scrollable upload log & Refresh reset:** Displays outcomes inside a fixed-height scrollable log (`views.upload_results_panel(...)`); clicking **Refresh** increments `uploader_key`, clears previous upload results, and reloads live counts.
 
@@ -117,8 +117,8 @@ flowchart TB
 ### Page 4: `pages/3_Audit_Assistant.py` — Audit Assistant
 - Sidebar provides optional `Invoice ID` filter, optional exact `Vendor Name` filter, and a **Clear Conversation** button (which also cancels any in-flight background query so stale results never appear in a cleared chat).
 - Keeps full conversation turns in `st.session_state.history` using Streamlit's native `st.chat_message` bubbles with distinct, theme-matched Material icons (`:material/person:` for human messages and `:material/auto_awesome:` for AI assistant messages) and a light, blue-accented `st.chat_input`. On follow-up questions, forwards up to the last 10 completed chat turns (`history`) to `POST /query` so the agent resolves pronouns and multi-invoice references using the full prior conversation context.
-- **Non-blocking background query processing:** Queries run via `views.start_query_job()` on a background daemon thread tracked in `st.session_state["pending_query"]`, polled cleanly inside a lightweight `@st.fragment(run_every=0.4)`. Switching to another page never cancels or loses an in-flight RAG/SQL query: returning after completion displays the generated answer immediately, while returning mid-query continues showing the animated `"Analyzing audit records..."` indicator until completion.
-- **Built-in conversational responses:** Common greetings and assistant questions (e.g., *"hi"*, *"what is your name?"*, *"what are your capabilities?"*, *"how would you assist me?"*, *"what can you do?"*, *"what questions can I ask?"*, *"how do you work?"*, *"thanks"*, *"bye"*) are answered instantaneously with zero LLM calls via `agents/rag_agents/rag.py::match_default_response()` and labeled **`Answered via Assistant`**, while real invoice/audit queries (even with leading greetings like *"Hi, how many invoices were rejected?"*) still route cleanly through SQL or RAG.
+- **Non-blocking background query processing with live A2A SSE progress:** Queries run via `views.start_query_job()` on a background daemon thread tracked in `st.session_state["pending_query"]`, calling `api.ask_stream()` against `POST /query/stream` (automatically falling back to `api.ask()` / `POST /query` when streaming is unavailable) and polled cleanly inside a lightweight `@st.fragment(run_every=0.4)`. As Google ADK's `adk-rag-agent` progresses over A2A SSE (`routing` → `retrieving` → `augmenting` → `generating` → `reflecting` → `completed`), `QueryJob.status_text` updates live in the animated indicator—never leaking unverified draft text before the RAGAS reflection gate completes. Switching to another page never cancels or loses an in-flight RAG/SQL query: returning after completion displays the generated answer immediately, while returning mid-query continues showing the live progress indicator until completion.
+- **Built-in conversational responses:** Common greetings and assistant questions (e.g., *"hi"*, *"what is your name?"*, *"what are your capabilities?"*, *"how would you assist me?"*, *"what can you do?"*, *"what questions can I ask?"*, *"how do you work?"*, *"thanks"*, *"bye"*) are answered instantaneously with zero LLM calls via `core_agents/rag_agents/rag.py::match_default_response()` and labeled **`Answered via Assistant`**, while real invoice/audit queries (even with leading greetings like *"Hi, how many invoices were rejected?"*) still route cleanly through SQL or RAG.
 - Under every assistant reply, displays only a concise, professional source label (`Answered via SQL`, `Answered via RAG`, `Answered via Cache`, or `Answered via Assistant`)—keeping the conversation uncluttered without exposing raw SQL queries or source tables in the UI.
 - A collapsed **Search Index** sidebar expander shows the indexed chunk count via `api.index_stats()` and provides a **"Rebuild Search Index"** button (`api.reindex()`) without loading bulk data tables.
 
@@ -131,7 +131,7 @@ flowchart TB
 - Uses `_TIMEOUT = httpx.Timeout(10.0, read=300.0)` — fast 10-second connect timeout, generous 300-second read timeout because submitting `"manual_review"` or triggering a full Qdrant reindex runs live ERP + Bedrock LLM calls before returning.
 - **`AgentError(status, detail)`:** Uniform exception wrapper. Network errors (`httpx.HTTPError`) become `AgentError(0, "service unreachable: ...")`; HTTP `>= 400` responses extract FastAPI's JSON `detail` field cleanly so pages show readable messages instead of raw stack traces.
 - **Graceful helpers:** `health()` catches `AgentError` and returns `{"status": "down", "detail": ...}` cleanly when the agent is restarting; `pending_review()` turns HTTP `404` into `None` so `1_Review.py` shows a friendly refresh notice if another reviewer already decided the invoice.
-- **All 14 HTTP helpers covered (13 agent + 1 mock-erp):** `health`, `pending_review`, `submit_decision`, `revalidate`, `ask`, `upload`, `scan_now`, `report_html(invoice_id, version, view=...)`, `report_pdf(invoice_id, version, view=...)`, `page_image` (returns `(png_bytes, int(X-Page-Count))`), `original_file`, `reindex`, `index_stats`, and `erp_list("pos" | "vendors" | "skus")`.
+- **All 15 HTTP helpers covered (14 agent + 1 mock-erp):** `health`, `pending_review`, `submit_decision`, `revalidate`, `ask`, `ask_stream` (SSE consumer for `POST /query/stream` with live `on_status` callback + automatic fallback to `ask()`), `upload`, `scan_now`, `report_html(invoice_id, version, view=...)`, `report_pdf(invoice_id, version, view=...)`, `page_image` (returns `(png_bytes, int(X-Page-Count))`), `original_file`, `reindex`, `index_stats`, and `erp_list("pos" | "vendors" | "skus")`.
 
 ### B. `streamlit_ui/lib/db.py` — Read-Only PostgreSQL Layer
 - **`_dsn()`:** Builds the PostgreSQL URI from `READER_DB_USER`, `READER_DB_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, and `POSTGRES_DB`, safely percent-encoding special characters via `urllib.parse.quote(..., safe="")`.
@@ -150,7 +150,7 @@ flowchart TB
 - **`report_block(invoice_id, report, view="review"|"document")`:** Renders the report version header, recommendation badge, plain-English summary, bullet reasons, discrepancies table (or green `"No discrepancies found."`), and an always-visible **Detailed Audit Report** card with **Download HTML** and **Download PDF** buttons plus `st.iframe(..., height=720)`. Raw JSON is omitted from the auditor UI (remaining stored in Postgres and exposed via the API for machine consumption). If HTML loading fails, shows a clean `st.warning(...)` instead of crashing the page.
 - **`feedback_history(invoice_id)`:** Full-width **Human Feedback & Decisions** card shared by `1_Review.py` (**Audit History**) and `2_Documents.py` (**Audit Trail**), formatting timestamps and action labels cleanly with an entry count and a friendly empty-state notice when no feedback exists yet.
 
-### D. `streamlit_ui/lib/logging_utils.py` — Corporate Stdout Logging & Host Log Archival
+### D. `streamlit_ui/lib/logging_utils.py` — Structured Stdout Logging & Host Log Archival
 - Configures an idempotent `streamlit_ui` parent logger writing strictly to `sys.stdout` (Spec 8.1) in uniform UTC format (`YYYY-MM-DDTHH:MM:SS.mmmZ | LEVEL | streamlit | <component> | <message>`), respecting `LOG_LEVEL` (passed via `compose.yaml`) without duplicating handlers across Streamlit reruns.
 - Records concise, non-overloaded operational events across `lib/api.py` (mutating requests, slow reads, `4xx`/`5xx`/unreachable errors), `lib/db.py` (initial read-only connection, automatic reconnects), `Dashboard.py` (upload batches), `1_Review.py` (reviewer sign-off decisions), `2_Documents.py` (revalidation triggers), and `3_Audit_Assistant.py` (Q&A dispatches, completions, and Search Index rebuilds).
 - Collected automatically in real time on `docker compose up -d` by `integrations/log_collector.py` into **`logs/streamlit/<YYYY-MM-DD_HH-MM-SS>.log`** and merged into **`logs/system/<YYYY-MM-DD_HH-MM-SS>.log`** (see [Logging & Real-Time Observability](logging_and_observability.md)).
@@ -165,7 +165,7 @@ flowchart TB
 | `READER_DB_USER` / `READER_DB_PASSWORD` | *(required from `.env`)* | `lib/db.py` | Least-privilege read-only `audit_reader` credentials. |
 | `AGENT_URL` | `http://agent:8000` | `lib/api.py` | Internal Docker service URL for the AI Agent API. |
 | `ERP_URL` | `http://mock-erp:8000` | `lib/api.py` | Internal Docker service URL for Mock-ERP master data. |
-| `LOG_LEVEL` | `INFO` | `lib/logging_utils.py` | Controls corporate stdout log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| `LOG_LEVEL` | `INFO` | `lib/logging_utils.py` | Controls stdout log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
 | `STREAMLIT_BROWSER_GATHER_USAGE_STATS` | `false` (in Dockerfile) | Streamlit runtime | Disables external telemetry pings inside containers. |
 | `STREAMLIT_SERVER_MAX_UPLOAD_SIZE` | `50` (in Dockerfile) | Streamlit runtime | Matches backend `MAX_FILE_SIZE_MB=50` upload limit. |
 
@@ -229,8 +229,35 @@ Every shared module (`lib/api.py`, `lib/db.py`, `lib/views.py`) AND all 4 Stream
 2026-11-21 18:01:02 | INFO    | test_streamlit_ui | PASS [10/10]: Background RAG execution, return-while-processing, return-after-completion, and cancel-on-clear verified
 ```
 
-### How to Run
+### Manual Verification & URL Reference
+
+| URL | Method | Purpose |
+|---|---|---|
+| `http://localhost:8501` | `GET` | **Audit Dashboard** — live KPI cards across 6 statuses + multi-file invoice upload |
+| `http://localhost:8501/Review` | `GET` | **HITL Review Queue** — inspect flagged invoices, view HTML/PDF reports, apply corrections & Approve/Reject |
+| `http://localhost:8501/Documents` | `GET` | **Document Explorer** — search any processed invoice, inspect versions/original file & trigger re-validation |
+| `http://localhost:8501/Audit_Assistant` | `GET` | **Audit Assistant** — natural-language Q&A over SSE (`POST /query/stream`) |
+| `http://localhost:8501/_stcore/health` | `GET` | Streamlit container health probe (`200 ok`) |
+
+```bash
+# Verify Streamlit container liveness & root HTML serving
+curl -s http://localhost:8501/_stcore/health && echo
+curl -sI http://localhost:8501 | head -n 6
+```
+
+### How to Run Automated Tests
 
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_streamlit_ui.py tests/integration/test_services_live.py -v
 ```
+
+---
+
+## 8. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **User Login & Reviewer Identity** | Reviewer name is entered manually on the HITL Review page (`auditor` text input). | Integrate OIDC/SSO login so `reviewer` is auto-populated from the signed-in identity and audit decisions are non-repudiable. |
+| **Bulk Review & Export** | Invoices are reviewed and downloaded one at a time on `1_Review` and `2_Documents`. | Add bulk approve/reject for low-risk invoices and a filtered multi-invoice CSV/ZIP export on the Dashboard. |
+| **Pagination for Large Queues** | Document tables and review queues load recent records directly into Streamlit state. | Add server-side pagination, date-range filters, and vendor/status sorting for high-volume invoice histories. |
+| **Live Queue Auto-Refresh** | Dashboard counts update on manual refresh or page navigation. | Add an optional lightweight polling toggle (e.g., 10s auto-refresh via `st.fragment(run_every=...)`) for live ingestion monitoring. |

@@ -32,6 +32,7 @@ if queue.empty:
     st.stop()
 
 def _review_label(row: dict) -> str:
+    """Build a concise selector label combining invoice reference, vendor, and total amount."""
     inv_ref = row.get("invoice_no") or row.get("file_name") or "(no number)"
     vendor = row.get("vendor_name") or "?"
     amt = f"{row.get('total_amount') or '-'} {row.get('currency') or ''}".strip()
@@ -54,6 +55,8 @@ if review is None or inv is None:
     st.warning("This invoice is no longer waiting for a decision. Refresh the page.")
     st.stop()
 
+reports = db.reports(invoice_id)
+
 # ---- Summary Strip & Cycle Limit Alert ----
 with st.container(border=True):
     c1, c2, c3, c4 = st.columns(4, gap="small")
@@ -63,10 +66,11 @@ with st.container(border=True):
     c4.metric("Source Language", views.format_language(inv.get("source_language")))
     if review["review_cycle"] >= review["max_review_cycles"]:
         st.error("Review limit reached: another 'Manual review' will AUTO-REJECT this invoice.")
+    if reports:
+        views.guardrail_alert_banner(reports[0])
 
 # ---- Inspection & Correction Workspace ----
 tab_report, tab_doc_fix, tab_history = st.tabs(["Report", "Document & Correct Values", "Audit History"])
-reports = db.reports(invoice_id)
 
 with tab_report:
     if reports:
@@ -126,6 +130,7 @@ with tab_doc_fix:
                     width="stretch",
                     key=f"lines-{invoice_id}",
                 )
+                # Diff each edited cell against the pre-edit snapshot to emit targeted corrections
                 for (_, before), (_, after) in zip(lines.iterrows(), edited.iterrows(), strict=True):
                     for col in editable:
                         old = "" if pd.isna(before[col]) else str(before[col])

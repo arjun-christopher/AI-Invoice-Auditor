@@ -11,11 +11,12 @@ Imagine an accountant who gets asked the exact same question ten times in one af
 Without a cache, every time someone asks, the AI Agent has to call AWS Bedrock (paying token costs and waiting 2–5 seconds). With **Redis 7** (`redis:7`, port `6379`), the agent jots the finished answer on an **in-memory sticky note** so the second person gets the answer in milliseconds with **zero LLM calls**.
 
 Four smart design choices keep those sticky notes fast, accurate, and maintenance-free:
-1. **Two Composable Cache Layers (Each With Expiry):**
+1. **Three Composable Cache Layers (Each With Expiry):**
    - **Query answer cache (`rag:answer:<sha256>`):** Normalizes extra spaces and case (`"  How many   invoices were REJECTED? "` == `"how many invoices were rejected?"`), scoped by `invoice_id`, `vendor`, `model`, and `rag:generation`. Returns the full `{answer, citations, route}` in milliseconds with **0 Qdrant / SQL / LLM calls**.
-   - **RAG LLM prompt-response cache (`llm:{sha256(prompt)}`, Spec 6.4):** Caches the exact RAG model response keyed by the SHA-256 digest of the rendered `rag_answer` prompt (which already embeds the exact retrieved context chunks). If an unrelated invoice bumps `rag:generation` (or another query retrieves the same chunks), `llm:{sha256(prompt)}` still hits Redis and avoids an AWS Bedrock call; if the invoice itself changed, Qdrant returns updated chunks → new prompt hash → fresh generation!
+   - **LLM prompt & translation cache (`llm:{sha256(prompt)}`, Spec 3.3 & 6.4):** Caches exact RAG prompt responses AND repeated multilingual invoice translations (`get_translation()` / `put_translation()`). If an unrelated invoice bumps `rag:generation` or repeated foreign-language content arrives, `llm:{sha256(...)}` hits Redis and skips AWS Bedrock calls; if an invoice changes, updated text produces a new SHA-256 key → fresh generation!
+   - **Guardrail verdict cache (`guardrail:{ver}:{stage}:{sha256}`):** Caches Lakera Guard v2 / perimeter safety verdicts with explicit TTL.
 2. **Scoped Isolation & Reflection Protection:** Adding an `invoice_id` filter, a `vendor` filter, or changing the active `LLM_RAG_MODEL` hashes into a distinct `rag:answer:*` key. Low-confidence answers that fail RAGAS reflection skip `cache_answer` completely, so **neither** `rag:answer:*` **nor** `llm:{sha256(prompt)}` ever caches an unverified reply.
-3. **Instant Generation-Counter Invalidation (`bump_generation`):** Whenever *any* invoice finishes indexing or is updated after human review (`workflows/indexing/nodes.py → mark_indexed`), Redis increments one tiny integer counter (`rag:generation`: `0 → 1 → 2`). Because that counter is baked into every `rag:answer:*` key, **every previous cached answer instantly becomes unreachable**—stale answers about edited invoices are never served!
+3. **Instant Generation-Counter Invalidation (`bump_generation`):** Whenever *any* invoice is validated, finalized, or (re)indexed (`workflows/validation/nodes.py → generate_report / finalize` and `workflows/indexing/nodes.py → mark_indexed`), Redis increments one tiny integer counter (`rag:generation`: `0 → 1 → 2`). Because that counter is baked into every `rag:answer:*` key, **every previous cached answer instantly becomes unreachable**—stale answers about newly uploaded, edited, or decided invoices are never served!
 4. **Intentionally Disposable (Ephemeral):** Redis runs strictly in RAM with **no named Docker volume**, no disk snapshots (`--save ""`), no append-only log (`--appendonly no`), and a strict `256 MB` Least-Recently-Used (`allkeys-lru`) memory cap. Every key carries an explicit TTL (`rag.cache_ttl_seconds`, default `86400s` / 24h). If Redis ever restarts or crashes, **zero audit data is lost**—queries simply fall back to PostgreSQL/Qdrant + AWS Bedrock!
 
 ---
@@ -26,20 +27,21 @@ Four smart design choices keep those sticky notes fast, accurate, and maintenanc
 .
 ├── integrations/
 │   └── cache.py                      # _client, get/bump_generation, make_key/get/put, make_llm_key/get_llm_response/put_llm_response, ping
-├── agents/rag_agents/
+├── core_agents/rag_agents/
 │   └── rag.py                        # render_rag_prompt() & answer_from_context() using llm:{sha256(prompt)} cache
 ├── workflows/
 │   ├── query/nodes.py                # prepare_query -> check_cache -> [SQL/RAG] -> cache_answer (writes both keys w/ TTL; skips low_confidence)
+│   ├── validation/nodes.py           # generate_report() & finalize() call cache.bump_generation() when Postgres state changes
 │   └── indexing/nodes.py             # mark_indexed() calls cache.bump_generation() after Qdrant upsert
 ├── config/
 │   └── pipeline.yaml                 # rag.cache_ttl_seconds: 86400 (24 hours TTL for both cache keys)
 ├── compose.yaml                      # redis:7 service (--save "", --appendonly no, 256mb allkeys-lru, NO volume)
 └── tests/
     ├── unit/
-    │   ├── test_redis_cache.py       # 6 offline unit tests (rag:answer:*, llm:{sha256(prompt)}, TTL, gen bump, ping, outage fallback)
+    │   ├── test_redis_cache.py       # 7 offline unit tests (rag:answer:*, llm:{sha256(prompt)}, large responses, TTL, gen bump, ping, outage fallback)
     │   └── test_redis_cache.log      # Grouped log
     └── integration/
-        ├── test_redis_live.py        # 5 live tests against running redis:7 container (CONFIG GET, real 1s TTL expiry on both keys, bump)
+        ├── test_redis_live.py        # 6 live tests against running redis:7 container (CONFIG GET, real 1s TTL expiry on both keys, bump, >100 KB payload)
         └── test_redis_live.log       # Grouped log
 ```
 
@@ -118,7 +120,7 @@ return "rag:answer:" + hashlib.sha256(raw.encode()).hexdigest()
 
 ### C. Generation Counter (`get_generation` & `bump_generation`)
 - **`get_generation()`:** Reads `rag:generation` (defaulting to `0` if unset). If Redis is down, logs a warning and returns **`-1`**—ensuring `make_key()` produces a key nobody has stored (effectively bypassing the cache cleanly).
-- **`bump_generation()`:** Executes atomic Redis `INCR rag:generation`. Called once per finalized invoice in `workflows/indexing/nodes.py → mark_indexed()`. Old keys simply age out via TTL or LRU eviction without expensive `SCAN`/`KEYS *` sweeps!
+- **`bump_generation()`:** Executes atomic Redis `INCR rag:generation`. Called when a report is saved or finalized (`workflows/validation/nodes.py → generate_report / finalize`) and when indexing completes (`workflows/indexing/nodes.py → mark_indexed`). Old keys simply age out via TTL or LRU eviction without expensive `SCAN`/`KEYS *` sweeps!
 
 ### D. RAG LLM Prompt-Response Cache (`make_llm_key`, `get_llm_response`, `put_llm_response`)
 Implements Spec Section 6.4 verbatim:
@@ -130,7 +132,7 @@ llm:{sha256(prompt)} -> cached model response for RAG
 - **`put_llm_response(prompt, response, ttl_seconds)`:** Stores the response with `ex=ttl_seconds` (`rag.cache_ttl_seconds`, default `86400`s). Skips writing if `ttl_seconds <= 0` or `response` is empty.
 - **Wired into RAG generation safely (cache-only on hit):**
   - Direct calls to `rag.answer_from_context(question, context)` return cached data immediately on a `llm:{sha256(prompt)}` hit (0 LLM calls) and populate it on miss.
-  - Inside `workflows/query/nodes.py`, `generate()` checks `llm:{sha256(prompt)}` on attempt 1. On a hit, it serves the cached response directly (`answer_source="cache"`, `llm_cache_hit=True`), skips **both** Bedrock generation **and** RAGAS reflection LLM calls (since only reflection-verified answers are stored there), and repopulates `rag:answer:*` without resetting the original `llm:*` TTL. On a miss, writing is deferred to `cache_answer()` after RAGAS reflection passes; retries (`attempts > 1`) bypass the prompt cache so reflection can regenerate fresh.
+  - Inside `workflows/query/nodes.py`, `generate()` checks `llm:{sha256(prompt)}` on attempt 1. Standalone questions omit prior `chat_context` from the rendered prompt (`was_contextualized=False`), keeping both `rag:answer:*` and `llm:{sha256(prompt)}` deterministic across multi-turn chats even after large responses. On a hit, it serves the cached response directly (`answer_source="cache"`, `llm_cache_hit=True`), skips **both** Bedrock generation **and** RAGAS reflection LLM calls (since only reflection-verified answers are stored there), and repopulates `rag:answer:*` without resetting the original `llm:*` TTL. On a miss, writing is deferred to `cache_answer()` after RAGAS reflection passes; retries (`attempts > 1`) bypass the prompt cache so reflection can regenerate fresh.
 
 ### E. Reading, Writing & Health (`get`, `put`, `ping`)
 - **`get(key)`:** Fetches and parses JSON. Catches both `redis.RedisError` *and* `ValueError` (corrupt JSON), returning `None` safely.
@@ -148,6 +150,13 @@ The protection lives in the **graph wiring**, not inside `cache_answer()` itself
 ---
 
 ## 5. Configuration, Docker Flags & Failure Handling
+
+### `.env` & `pipeline.yaml` Settings — Sample Values & How to Fill Each
+
+| Environment Variable / Setting | Default | Sample Value | What It Is For & How to Fill It |
+|---|---|---|---|
+| `REDIS_URL` | `redis://redis:6379/0` | `redis://redis:6379/0` *(Compose)* / `redis://127.0.0.1:6379/0` *(host)* | **Redis connection URI.** Automatically injected as `redis://redis:6379/0` by `compose.yaml` on `audit-net`. For authenticated external Redis, use `redis://:your-password@redis-host:6379/0` (passwords are auto-redacted in logs). |
+| `rag.cache_ttl_seconds` (`config/pipeline.yaml`) | `86400` *(24h)* | `86400` *(or `0` to disable)* | **Expiry TTL (seconds)** for both `rag:answer:*` and `llm:*` cache entries. Set to `0` to bypass Redis caching during testing. |
 
 ### Docker Ephemeral Cache Configuration (`compose.yaml`)
 ```yaml
@@ -173,7 +182,7 @@ command: ["redis-server", "--save", "", "--appendonly", "no",
 | Reviewer approves or corrects an invoice | Indexing calls `bump_generation()` (`INCR rag:generation`) → all older cached answers immediately miss on the next question. |
 | `cache_ttl_seconds: 0` in `pipeline.yaml` | `put()` returns immediately without calling Redis `SET`. |
 
-### Corporate Log Collection & Cache Telemetry (`logs/redis/`)
+### Structured Log Collection & Cache Telemetry (`logs/redis/`)
 - Redis remains strictly **volume-less** in `compose.yaml` and logs server notices/warnings to stdout (Spec 8.1 & 8.4).
 - On `docker compose up -d`, `integrations/log_collector.py` automatically normalizes Redis server notices (`*` → `INFO`, `#` → `WARNING`, signals) and appends concise read-only Redis `INFO` telemetry (`clients`, `mem_used`, `maxmemory`, `policy`, `keys`, `hits`, `misses`, `uptime_s`) in real time into **`logs/redis/<YYYY-MM-DD_HH-MM-SS>.log`** and **`logs/system/<YYYY-MM-DD_HH-MM-SS>.log`** (see [Logging & Real-Time Observability](logging_and_observability.md)).
 
@@ -181,8 +190,8 @@ command: ["redis-server", "--save", "", "--appendonly", "no",
 
 ## 6. Automated Tests & Grouped Logs
 
-- **Offline Unit Suite (6 tests):** [tests/unit/test_redis_cache.py](../../tests/unit/test_redis_cache.py) → [tests/unit/test_redis_cache.log](../../tests/unit/test_redis_cache.log)
-- **Live Redis 7 Container Suite (5 tests):** [tests/integration/test_redis_live.py](../../tests/integration/test_redis_live.py) → [tests/integration/test_redis_live.log](../../tests/integration/test_redis_live.log)
+- **Offline Unit Suite (7 tests):** [tests/unit/test_redis_cache.py](../../tests/unit/test_redis_cache.py) → [tests/unit/test_redis_cache.log](../../tests/unit/test_redis_cache.log)
+- **Live Redis 7 Container Suite (6 tests):** [tests/integration/test_redis_live.py](../../tests/integration/test_redis_live.py) → [tests/integration/test_redis_live.log](../../tests/integration/test_redis_live.log)
 
 ### Complete Test Coverage Table
 
@@ -194,11 +203,13 @@ command: ["redis-server", "--save", "", "--appendonly", "no",
 | Unit | 4 | `test_ping_reports_health` | Verifies `ping()` returns `True` when Redis responds and `False` on `ConnectionError`. |
 | Unit | 5 | `test_graceful_degradation_when_redis_down_or_corrupt` | Simulates corrupt JSON and total `redis.ConnectionError` outage across all functions—zero uncaught exceptions! |
 | Unit | 6 | `test_llm_prompt_cache_key_format_roundtrip_ttl_and_degradation` | Verifies Spec 6.4 `llm:{sha256(prompt)}` key format (`68` chars), string round-trip with TTL (`86400s`), prompt-change isolation, `ttl <= 0`/empty skip, and Redis outage fallback. |
+| Unit | 7 | `test_large_response_roundtrip_both_layers` | Verifies >100 KB unicode markdown answers + citations round-trip cleanly across both `rag:answer:*` and `llm:{sha256(prompt)}`. |
 | Live | 1 | `test_redis_ping_and_ephemeral_configuration` | Connects to live `redis:7` container (`:6379`), verifies `ping()`, and inspects `CONFIG GET` (`save=''`, `appendonly='no'`, `maxmemory-policy='allkeys-lru'`). |
 | Live | 2 | `test_redis_put_get_and_ttl` | Stores and fetches real JSON payload in live Redis and checks real server TTL (`<= 60s`). |
 | Live | 3 | `test_redis_real_ttl_expiration` | Stores a key with `ttl_seconds=1`, sleeps `1.2s`, and confirms live Redis auto-expired it (`cache.get() == None`). |
 | Live | 4 | `test_redis_generation_invalidation_live` | Calls live `bump_generation()`, proves old answer immediately misses, and cleanly restores the generation counter afterward. |
 | Live | 5 | `test_redis_llm_prompt_cache_and_real_ttl_expiry` | Stores a real `llm:{sha256(prompt)}` RAG response with `ttl_seconds=1` in live Redis, verifies TTL and hit, then confirms automatic expiry (`None`) after `1.2s`. |
+| Live | 6 | `test_redis_large_response_roundtrip_live` | Stores and retrieves a >100 KB unicode response with citations across both cache layers in live Redis with verified TTLs. |
 
 ### Real Log Excerpt from `tests/integration/test_redis_live.log`
 
@@ -214,8 +225,36 @@ command: ["redis-server", "--save", "", "--appendonly", "no",
 2026-11-20 04:55:34 | INFO    | test_redis_live |   gen: 0 -> 1 | k1!=k2: True | k2_hit: None
 ```
 
-### How to Run
+### Manual Verification & Copy-Paste Commands
+
+| Endpoint / Command | Purpose |
+|---|---|
+| `redis://localhost:6379/0` | Ephemeral 256 MB LRU Redis cache storing `rag:answer:*`, `llm:*`, `guardrail:*`, and `rag:generation` |
+
+```bash
+# 1. Verify liveness & ephemeral cache configuration (no RDB/AOF, 256MB allkeys-lru)
+docker compose exec -T redis redis-cli PING
+docker compose exec -T redis redis-cli CONFIG GET save appendonly maxmemory maxmemory-policy
+
+# 2. Inspect active cache keys, current RAG generation counter & memory usage
+docker compose exec -T redis redis-cli GET rag:generation
+docker compose exec -T redis redis-cli --scan --pattern '*' | head -n 30
+docker compose exec -T redis redis-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
+```
+
+### How to Run Automated Tests
 
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_redis_cache.py tests/integration/test_redis_live.py -v
 ```
+
+---
+
+## 7. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **ACL Password & TLS** | Runs without authentication (`requirepass`) or TLS inside the private Docker/K8s network. | Enable Redis ACL user/password (`rediss://`) for multi-tenant or managed Redis (ElastiCache / Memorystore) environments. |
+| **Cache Hit/Miss Telemetry** | Cache hits/misses are logged but not individually broken down by key namespace in Prometheus. | Export Prometheus counters (`cache_hits_total`, `cache_misses_total` labeled by `rag`/`llm`/`translation`/`guardrail`) to tune TTLs. |
+| **Scoped Invalidation** | `bump_generation()` invalidates the entire RAG answer cache globally on any new invoice or correction. | Add vendor- or invoice-scoped generation keys so updating one invoice does not evict unrelated cached Q&A answers. |
+| **High-Availability Failover** | Single-node `redis:7` container (fails open cleanly when unavailable). | Support Redis Sentinel or managed cluster URLs for uninterrupted caching during node maintenance. |

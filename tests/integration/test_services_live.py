@@ -24,8 +24,8 @@ import httpx
 import psycopg
 import pytest
 
-from agents import reporting
-from agents.domain import Recommendation
+from core_agents import reporting
+from core_agents.domain import Recommendation
 from config.rules import load_rules
 from tests.conftest import CLEAN_INVOICE, PO, VENDOR
 from tests.integration._live_env import load_dotenv_dict, pg_dsn, port_open
@@ -41,6 +41,7 @@ ERP_URL = "http://127.0.0.1:8001"
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture live Agent API and Streamlit UI test logs into a grouped log file."""
     with capture_logs_to(__file__, logger_names=("test_services_live",)) as path:
         log.info("=== START: Live Agent API & Streamlit UI Integration Tests ===")
         yield path
@@ -48,6 +49,7 @@ def _grouped_log():
 
 
 def test_live_agent_health_and_api_endpoints():
+    """Verify Agent health endpoints, listing/stats routes, and 404/422 input guards."""
     log.info("--- [1/4] Live Agent /health/live, /health, /invoices, /admin/index-stats, /upload guards ---")
     if not port_open("127.0.0.1", 8000):
         pytest.skip("Agent container is not listening on 127.0.0.1:8000")
@@ -60,7 +62,7 @@ def test_live_agent_health_and_api_endpoints():
     log.info("  GET /health -> %d | %s", r_ready.status_code, body)
     assert r_ready.status_code == 200
     assert body["status"] == "ok"
-    assert body["dependencies"] == {"postgres": True, "qdrant": True, "redis": True, "mock_erp": True}
+    assert body["dependencies"] == {"postgres": True, "qdrant": True, "redis": True, "mock_erp": True, "mcp": True, "a2a": True}
     assert body["monitor_alive"] is True
 
     r_stats = httpx.get(f"{AGENT_URL}/admin/index-stats", timeout=5.0)
@@ -76,6 +78,7 @@ def test_live_agent_health_and_api_endpoints():
 
 
 def test_live_streamlit_ui_health_and_frontend_serving():
+    """Verify Streamlit UI /_stcore/health returns ok and root serves the HTML shell."""
     log.info("--- [2/4] Live Streamlit UI /_stcore/health and root HTTP serving on :8501 ---")
     if not port_open("127.0.0.1", 8501):
         pytest.skip("Streamlit UI container is not listening on 127.0.0.1:8501")
@@ -89,6 +92,7 @@ def test_live_streamlit_ui_health_and_frontend_serving():
 
 
 def test_live_streamlit_api_client_against_agent_and_mock_erp(monkeypatch: pytest.MonkeyPatch):
+    """Verify streamlit_ui/lib/api.py fetches health, index stats, and ERP master lists live."""
     log.info("--- [3/4] streamlit_ui/lib/api.py talking directly to live Agent (:8000) & Mock-ERP (:8001) ---")
     if not (port_open("127.0.0.1", 8000) and port_open("127.0.0.1", 8001)):
         pytest.skip("Agent or Mock-ERP container not running")
@@ -119,6 +123,11 @@ def test_live_streamlit_api_client_against_agent_and_mock_erp(monkeypatch: pytes
 
 
 def test_live_html_report_delivery_agent_to_streamlit_client(monkeypatch: pytest.MonkeyPatch):
+    """Verify live HTML report serving from Agent API to streamlit_ui.lib.api.report_html.
+
+    Writes a temporary report file and audit/report DB rows, fetches HTML over HTTP,
+    checks rendered content, and removes all temporary artifacts and DB rows on teardown.
+    """
     log.info("--- [4/4] Live HTML report delivery: Agent /invoices/{id}/reports/1?format=html -> streamlit_ui/lib/api.report_html ---")
     if not (port_open("127.0.0.1", 8000) and port_open("127.0.0.1", 5432)):
         pytest.skip("Agent or Postgres container not running")
@@ -139,6 +148,10 @@ def test_live_html_report_delivery_agent_to_streamlit_client(monkeypatch: pytest
     report["summary"] = "Live HTML report round-trip verification."
     html = reporting.render_html(report)
     reporting.write_report_files(reports_root, inv_id, 1, report, html)
+    # Ensure non-root `agent` container (USER app) can read report files even if pytest runs as root/different UID.
+    (reports_root / inv_id).chmod(0o755)
+    for fn in ("v1.json", "v1.html"):
+        (reports_root / inv_id / fn).chmod(0o644)
     container_json = f"/outputs/reports/{inv_id}/v1.json"
     container_html = f"/outputs/reports/{inv_id}/v1.html"
 

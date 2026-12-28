@@ -1,0 +1,25 @@
+[run]
+branch = True
+source =
+    core_agents
+    api
+    integrations
+    a2a_servers
+    mcp_servers
+    workflows
+    mock_erp
+omit =
+    */__pycache__/*
+    */tests/*
+    tests/*
+    scripts/*
+
+[report]
+show_missing = True
+skip_covered = False
+precision = 1
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:
+    if TYPE_CHECKING:
+    raise NotImplementedError

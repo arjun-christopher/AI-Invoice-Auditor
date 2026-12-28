@@ -19,6 +19,7 @@ IFAIL = "index_failed"
 
 
 def build_indexing_graph():
+    """Compile the RAG indexing LangGraph subgraph with per-stage failure routing."""
     g = StateGraph(IndexingState)
     g.add_node("build_documents", n.build_documents)
     g.add_node("chunk_and_embed", n.chunk_and_embed)

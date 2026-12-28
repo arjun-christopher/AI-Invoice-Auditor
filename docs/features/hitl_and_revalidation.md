@@ -35,12 +35,16 @@ In real accounts-payable operations, an AI should recommend—**a human auditor 
 ├── config/
 │   ├── corrections.py                    # Immutable apply_corrections() overlay, type conversion & CorrectionError
 │   └── pipeline.yaml                     # review.max_review_cycles: 3
-├── agents/
+├── core_agents/
 │   └── domain.py                         # Correction & HumanDecision Pydantic validators
+├── a2a_servers/langgraph/
+│   └── orchestrator_executor.py          # Exposes HITL over A2A v1.0+ (/a2a/v1/orchestrator): maps interrupt() <-> TASK_STATE_INPUT_REQUIRED
+│                                         #   and resumes paused tasks via follow-up SendMessage(taskId=...) -> runner.submit_decision()
 ├── workflows/
 │   ├── validation/
 │   │   ├── graph.py                      # Subgraph 2 wiring (prepare -> data -> business -> report -> human_decision -> loop/finalize)
-│   │   └── nodes.py                      # prepare_validation, human_decision (interrupt), route_after_decision, record_feedback, finalize, validation_failed
+│   │   └── nodes.py                      # prepare_validation (delegates read/validate/build to adk-validation-agent over A2A SSE),
+│   │                                     #   atomic DB report commit, human_decision (interrupt), record_feedback, finalize, validation_failed
 │   ├── main_graph.py                     # mode="revalidate" -> load_for_revalidation -> validation subgraph
 │   └── runner.py                         # get_pending_review, submit_decision (Command(resume)), revalidate + invoice_lock
 ├── integrations/
@@ -86,13 +90,14 @@ flowchart TD
 ### A. `config/corrections.py` — How the Append-Only Overlay Works
 - Deep-copies `extracted.model_dump()` so the caller's original `ExtractedInvoice` is **never mutated**.
 - Iterates `corrections` in chronological order (`ORDER BY created_at, id`), so if a reviewer edits `line_items[2].unit_price` in cycle 0 (`"26.00"`) and again in cycle 1 (`"25.00"`), the latest value (`"25.00"`) wins cleanly.
-- Converts each corrected string via `agents/coerce.py` (`Decimal` for monetary/qty fields, `date` for date fields, ISO code for `currency`, cleaned text otherwise; empty string `""` sets the field to `None`). Unparseable values raise `CorrectionError` immediately (`HTTP 422/409`).
+- Converts each corrected string via `core_agents/coerce.py` (`Decimal` for monetary/qty fields, `date` for date fields, ISO code for `currency`, cleaned text otherwise; empty string `""` sets the field to `None`). Unparseable values raise `CorrectionError` immediately (`HTTP 422/409`).
 - **Auto-clears fixed errors:** Removes `c.field_path` from `extras["invalid_fields"]` once corrected so an `invalid_data_type` discrepancy disappears on the next report, and records all applied edits in `extras["corrected_fields"]`.
 
 ### B. `workflows/validation/nodes.py` — Safe Interrupt & Finalization
 - **Why `human_decision` has zero side effects:** LangGraph implements `interrupt()` by re-executing the paused node from line 1 upon `Command(resume=...)`. Keeping DB writes inside `generate_report` (before the pause) and `record_feedback`/`finalize` (after the pause) ensures nothing is ever double-written on resume.
 - **Interrupt Payload (`type="invoice_review"`):** Exposes `invoice_id`, `report` (`report_id`, `version`, `json_path`, `html_path`, `summary`), `system_recommendation`, `recommendation_reasons`, `discrepancy_count`, `review_cycle`, `max_review_cycles`, and `allowed_actions`.
 - **Why `finalize` is NOT `@guarded`:** If PostgreSQL drops during finalization, letting the error propagate keeps the checkpoint paused and resumable instead of silently losing the human's final decision.
+- **A2A Protocol `TASK_STATE_INPUT_REQUIRED` Bridge:** External A2A callers invoking `lg-invoice-auditor` (`/a2a/v1/orchestrator`) receive `TASK_STATE_INPUT_REQUIRED` whenever LangGraph pauses at `interrupt()`. Sending a follow-up `SendMessage` with the paused `taskId` and `HumanDecision` JSON resumes the exact PostgreSQL-checkpointed LangGraph thread cleanly (returning `TASK_STATE_INPUT_REQUIRED` on `manual_review` v2..v4 or `TASK_STATE_COMPLETED` after `approve`/`reject`/`auto_rejected` + Qdrant indexing). Meanwhile, `adk-validation-agent` remains strictly read/validate/build-only—LangGraph retains sole ownership of `audit.*` writes and `interrupt()`. See [A2A Protocol v1.0+ Guide](a2a_protocol.md#9-langgraph-orchestrator-a2a-server--hitl-input-required-mapping-a2a_serverslanggraphorchestrator_executorpy).
 
 ### C. `workflows/runner.py` — Concurrency Locking & Revalidation Eligibility
 | Current Invoice Status | `submit_decision()` Allowed? | `revalidate()` Allowed? | Error If Called When Disallowed |
@@ -145,3 +150,14 @@ flowchart TD
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_hitl_and_revalidation.py tests/integration/test_graph_wiring.py -v
 ```
+
+---
+
+## 6. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **SLA Escalation & Reminders** | Flagged invoices wait in `awaiting_review` indefinitely until an auditor acts in `1_Review.py`. | Add configurable review SLA timers (e.g., 24h/48h) that send Slack/email reminders or escalate overdue high-value invoices. |
+| **Two-Step / Dual Approval (4-Eyes Principle)** | Single auditor approval transitions an invoice directly to `approved`. | Add an optional secondary-approver requirement for high-value invoices or invoices with overridden critical discrepancies. |
+| **Configurable Revalidation Cap** | Review loop enforces a fixed 3-cycle cap before `auto_rejected`. | Expose `max_review_cycles` per risk tier in `config/pipeline.yaml` so finance admins can adjust policy without code changes. |
+| **Structured Correction Analytics** | Append-only human corrections are stored in `audit.human_corrections` and re-applied on revalidation. | Surface a small "Most Corrected Fields / Vendors" metric to identify recurring OCR or extraction gaps to improve upstream prompts. |

@@ -1,44 +1,59 @@
-PROPRIETARY LICENSE — INTERNAL TRAINING AND EVALUATION ONLY
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
 
-Copyright (c) 2026 Infosys Limited. All rights reserved.
+Copyright (c) 2026 Arjun Christopher. All rights reserved.
 
-This repository, including all source code, configuration files, prompts,
-documentation, mock data, and associated artifacts (collectively, the
-"Software"), was created as part of an internal corporate training capstone
-program at Infosys Limited.
+This software, including all source code, architecture designs, configuration
+files, prompt templates, persona definitions, Helm charts, CI/CD workflows,
+scripts, tests, documentation, sample data, and associated artifacts
+(collectively, the "Software"), is the sole and exclusive property of
+Arjun Christopher ("Owner").
 
-1. Permitted Use
-   Access to and use of this Software is granted solely to authorized Infosys
-   Limited personnel, instructors, mentors, and evaluators for the limited
-   purpose of reviewing, executing, testing, and evaluating this capstone
-   submission.
+1. Exclusive Ownership & Control
+   All right, title, interest, copyright, and intellectual property rights in
+   and to the Software belong exclusively to the Owner. Full control over the
+   development, distribution, licensing, and usage of this Software is retained
+   solely by the Owner.
 
-2. Restrictions
-   Except as expressly permitted in Section 1 or with prior written
-   authorization from Infosys Limited, no person or entity may:
-   - Copy, reproduce, distribute, publish, or disclose the Software (in whole
-     or in part) outside this private repository;
-   - Use the Software for commercial purposes, client delivery, or production
-     deployment;
-   - Sublicense, sell, assign, or transfer any rights in the Software to any
-     third party.
+2. No License Granted — Restrictions
+   Except as expressly authorized in a separate prior written agreement signed
+   by the Owner, no license, right, or permission of any kind (express,
+   implied, or otherwise) is granted to any person or entity. Without the prior
+   express written permission of the Owner, you may NOT:
+   - Use, execute, run, host, or deploy the Software (in whole or in part) for
+     any personal, academic, internal, evaluation, or commercial purpose;
+   - Copy, reproduce, mirror, or duplicate any portion of the Software;
+   - Modify, adapt, translate, reverse-engineer, decompile, or create
+     derivative works based on the Software;
+   - Distribute, publish, publicly display, sublicense, rent, lease, sell,
+     assign, or otherwise transfer the Software or any rights therein to any
+     third party;
+   - Use the Software or any part of it to train, fine-tune, benchmark, or
+     evaluate artificial intelligence or machine learning models;
+   - Remove, obscure, or alter any copyright, ownership, or proprietary notices
+     contained in the Software.
 
-3. Confidentiality
-   The Software and any associated training materials are proprietary and
-   confidential to Infosys Limited and must be handled in accordance with
-   applicable Infosys Limited information security and confidentiality
-   policies.
+3. Requests for Permission
+   Any person or entity wishing to obtain permission or a commercial/usage
+   license must request prior written authorization directly from the Owner via
+   the official repository:
+   https://github.com/arjun-christopher/AI-Invoice-Auditor
+
+   Any granted permission applies strictly within the scope specified in
+   writing and may be revoked immediately upon breach of its terms.
 
 4. Third-Party Components
    This Software relies on third-party open-source libraries, container base
    images, and external services (as specified in the project dependency and
    container configuration files). All third-party components remain the
-   property of their respective owners and are governed by their own
-   applicable licenses.
+   property of their respective owners and are governed by their own applicable
+   licenses. This License applies exclusively to the original Software and
+   materials authored and controlled by the Owner.
 
-5. Disclaimer of Warranty
+5. Disclaimer of Warranty & Limitation of Liability
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL
-   INFOSYS LIMITED BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY
-   ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+   FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT. IN NO EVENT
+   SHALL THE OWNER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+   WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF,
+   OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

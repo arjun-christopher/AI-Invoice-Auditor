@@ -1,7 +1,7 @@
 """Unit tests for the Business Validation Agent and ERP HTTP Client (Spec 3.4).
 
 Sub-services verified:
-  1. agents/business_validation.py (enrich_from_po + validate_against_erp: PO lookup,
+  1. core_agents/business_validation.py (enrich_from_po + validate_against_erp: PO lookup,
                                     vendor ID & fuzzy name checks, currency check,
                                     line matching by item_code or description,
                                     qty/price/tax tolerances & boundaries, SKU lookup,
@@ -21,8 +21,8 @@ from typing import Any
 import httpx
 import pytest
 
-from agents.business_validation import enrich_from_po, validate_against_erp
-from agents.domain import Action, ExtractedInvoice
+from core_agents.business_validation import enrich_from_po, validate_against_erp
+from core_agents.domain import Action, ExtractedInvoice
 from config.rules import load_pipeline, load_rules
 from integrations import erp_client, llm
 from integrations.erp_client import ErpClient, ErpUnavailableError
@@ -34,9 +34,10 @@ log = logging.getLogger("test_business_validation")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture business validation and ERP client test logs to a module log file."""
     with capture_logs_to(
         __file__,
-        logger_names=("test_business_validation", "agents.business_validation", "integrations.erp_client"),
+        logger_names=("test_business_validation", "core_agents.business_validation", "integrations.erp_client"),
     ) as path:
         log.info("=== START: Business Validation Agent & ERP HTTP Client Unit Tests ===")
         yield path
@@ -44,29 +45,36 @@ def _grouped_log():
 
 
 class StubErp:
+    """In-memory ERP client stub serving PO, vendor, and SKU fixtures for unit tests."""
+
     def __init__(self, *, pos=None, vendors=None, skus=None, down=False):
+        """Initialize lookup tables with deep-copied defaults or simulate an outage."""
         self.pos = pos if pos is not None else {"PO-1004": copy.deepcopy(PO)}
         self.vendors = vendors if vendors is not None else {"VEND-004": copy.deepcopy(VENDOR)}
         self.skus = skus if skus is not None else copy.deepcopy(SKUS)
         self.down = down
 
     def get_po(self, po: str):
+        """Return the PO record for po, or raise ErpUnavailableError when down."""
         if self.down:
             raise ErpUnavailableError("mock-erp unreachable")
         return self.pos.get(po)
 
     def get_vendor(self, vid: str):
+        """Return the vendor record for vid, or raise ErpUnavailableError when down."""
         if self.down:
             raise ErpUnavailableError("mock-erp unreachable")
         return self.vendors.get(vid)
 
     def get_sku(self, code: str):
+        """Return the SKU record for code, or raise ErpUnavailableError when down."""
         if self.down:
             raise ErpUnavailableError("mock-erp unreachable")
         return self.skus.get(code)
 
 
 def _inv(**header_updates) -> ExtractedInvoice:
+    """Build a fresh ExtractedInvoice from CLEAN_INVOICE with header overrides."""
     data = copy.deepcopy(CLEAN_INVOICE)
     data["header"]["vendor_id"] = "VEND-004"
     data["header"].update(header_updates)
@@ -74,6 +82,11 @@ def _inv(**header_updates) -> ExtractedInvoice:
 
 
 def test_enrich_from_po_fills_missing_vendor_id_without_overwriting():
+    """Verify enrich_from_po fills a missing vendor_id and keeps an existing one.
+
+    Confirms derived metadata records the PO source when vendor_id is populated, while
+    a non-empty vendor_id on the invoice header is left untouched.
+    """
     log.info("--- [1/10] enrich_from_po populates missing vendor_id and preserves existing value ---")
     erp = StubErp()
 
@@ -93,6 +106,10 @@ def test_enrich_from_po_fills_missing_vendor_id_without_overwriting():
 
 
 def test_clean_invoice_matches_erp_with_zero_discrepancies():
+    """Verify a matching invoice yields zero discrepancies and a full ERP snapshot.
+
+    Asserts the snapshot includes PO, vendor, both SKU entries, and expected_tax 160.00.
+    """
     log.info("--- [2/10] Clean invoice against ERP returns 0 discrepancies + full snapshot ---")
     inv = _inv()
     discs, snap = validate_against_erp(inv, StubErp(), load_rules(), load_pipeline())  # type: ignore[arg-type]
@@ -107,6 +124,11 @@ def test_clean_invoice_matches_erp_with_zero_discrepancies():
 
 
 def test_po_missing_and_po_not_found():
+    """Verify missing PO triggers manual_review and unknown PO triggers reject.
+
+    Confirms validate_against_erp returns po_missing for po_number=None, po_not_found
+    for an unrecognized PO, and sets snapshot['po'] to None in both cases.
+    """
     log.info("--- [3/10] po_missing (manual_review) and po_not_found (reject) ---")
     rules, pipe = load_rules(), load_pipeline()
     erp = StubErp()
@@ -122,6 +144,12 @@ def test_po_missing_and_po_not_found():
 
 
 def test_vendor_mismatch_vendor_not_found_and_fuzzy_name_mismatch():
+    """Verify vendor ID mismatch, fuzzy vendor name mismatch, and missing vendor master.
+
+    Checks that a mismatched vendor_id produces vendor_mismatch (reject), a dissimilar
+    vendor_name produces vendor_name_mismatch (flag), and an absent vendor master entry
+    produces vendor_not_found (reject).
+    """
     log.info("--- [4/10] vendor_mismatch (reject), vendor_not_found (reject), vendor_name_mismatch (flag) ---")
     rules, pipe = load_rules(), load_pipeline()
 
@@ -140,6 +168,7 @@ def test_vendor_mismatch_vendor_not_found_and_fuzzy_name_mismatch():
 
 
 def test_currency_mismatch_against_po_recommends_reject():
+    """Verify currency differing from the PO currency produces currency_mismatch reject."""
     log.info("--- [5/10] Currency mismatch vs PO currency -> reject ---")
     d, _ = validate_against_erp(_inv(currency="USD"), StubErp(), load_rules(), load_pipeline())  # type: ignore[arg-type]
     assert len(d) == 1
@@ -149,6 +178,12 @@ def test_currency_mismatch_against_po_recommends_reject():
 
 
 def test_price_quantity_and_tax_tolerance_boundaries():
+    """Verify exact tolerance boundaries pass while deviations above tolerance fail.
+
+    Tests +5.00% unit price, 0% quantity, and +2.00% tax producing zero discrepancies,
+    then confirms exceeding all three tolerances emits qty_mismatch, price_mismatch,
+    and tax_mismatch with Action.MANUAL_REVIEW.
+    """
     log.info("--- [6/10] Tolerance boundaries: price (+/-5%), quantity (0%), tax (+/-2%) ---")
     rules, pipe = load_rules(), load_pipeline()
     erp = StubErp()
@@ -176,6 +211,12 @@ def test_price_quantity_and_tax_tolerance_boundaries():
 
 
 def test_line_matching_by_description_unmatched_item_unknown_sku_and_partial_invoice():
+    """Verify description line fallback, unknown items/SKUs, partial PO, and missing tax.
+
+    Checks matching a line without item_code by description, flagging an extra SKU as
+    item_not_on_po, reporting unbilled PO lines as po_line_not_invoiced (info), detecting
+    missing SKU master entries, and flagging tax_missing when taxable SKUs lack tax.
+    """
     log.info("--- [7/10] Description fallback matching, item_not_on_po, sku_not_found, po_line_not_invoiced ---")
     rules, pipe = load_rules(), load_pipeline()
 
@@ -203,6 +244,7 @@ def test_line_matching_by_description_unmatched_item_unknown_sku_and_partial_inv
 
 
 def test_erp_unavailable_error_propagates_never_swallowed():
+    """Verify ErpUnavailableError propagates out of validate_against_erp unchanged."""
     log.info("--- [8/10] ErpUnavailableError propagates cleanly so graph marks validation_error ---")
     with pytest.raises(ErpUnavailableError):
         validate_against_erp(_inv(), StubErp(down=True), load_rules(), load_pipeline())  # type: ignore[arg-type]
@@ -210,6 +252,12 @@ def test_erp_unavailable_error_propagates_never_swallowed():
 
 
 def test_erp_client_http_endpoints_caching_404_and_url_quoting():
+    """Verify ErpClient endpoint routing, per-client caching, 404 None, and URL escaping.
+
+    Uses httpx.MockTransport to record raw paths and confirms /health, /po, /vendor,
+    and /sku lookups work, repeated hits (including 404s) use the cache, and slashes in
+    SKU codes are percent-encoded.
+    """
     log.info("--- [9/10] ErpClient HTTP calls (/po, /vendor, /sku, /health), caching, 404 -> None, URL quoting ---")
     hits: list[str] = []
 
@@ -250,6 +298,11 @@ def test_erp_client_http_endpoints_caching_404_and_url_quoting():
 
 
 def test_erp_client_retries_5xx_and_transport_errors(monkeypatch: pytest.MonkeyPatch):
+    """Verify ErpClient retries transient 5xx and transport failures up to 3 attempts.
+
+    Confirms two 503 responses followed by 200 succeed on attempt 3, while persistent
+    ConnectError exhausts 3 attempts, raises ErpUnavailableError, and makes health() False.
+    """
     log.info("--- [10/10] ErpClient retries 5xx/transport errors (3 attempts) and raises ErpUnavailableError ---")
     monkeypatch.setattr(erp_client.time, "sleep", lambda _s: None)
 
@@ -292,6 +345,12 @@ def test_erp_client_retries_5xx_and_transport_errors(monkeypatch: pytest.MonkeyP
 def test_llm_semantic_erp_review_augments_deterministic_checks_and_fails_soft(
     monkeypatch: pytest.MonkeyPatch,
 ):
+    """Verify hybrid LLM ERP validation, action clamping, PO skip, and fail-soft path.
+
+    Tests three cases: (1) LLM semantic findings are prefixed and disallowed reject
+    actions are clamped to flag, (2) missing/unknown PO skips the LLM call entirely,
+    and (3) LLM exceptions fail soft without dropping deterministic ERP findings.
+    """
     log.info("--- [11/11] Hybrid LLM business validation: semantic ERP anomalies, action clamp, PO skip & fail-soft ---")
     rules, pipe = load_rules(), load_pipeline()
     erp = StubErp()

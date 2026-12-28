@@ -1,5 +1,10 @@
 """Unit tests for the pure business logic.
 
+Covers coercion utilities, lenient invoice parsing with fallbacks, rules-driven
+data validation, recommendation policies, immutable correction overlays, SQL
+safety validation, BLAKE3 file hashing, ingestion size guards, non-destructive
+archiving, and DOCX table extraction.
+
 Grouped log output: tests/unit/test_units.log
 """
 from __future__ import annotations
@@ -10,13 +15,13 @@ from decimal import Decimal
 
 import pytest
 
-from agents.domain import Action, EmailMetadata, ExtractedInvoice, StoredCorrection
-from agents import coerce, files, parsing
+from core_agents.domain import Action, EmailMetadata, ExtractedInvoice, StoredCorrection
+from core_agents import coerce, files, parsing
 from config import corrections
-from agents.data_validation import validate_invoice_data
-from agents.reporting import decide_recommendation
+from core_agents.data_validation import validate_invoice_data
+from core_agents.reporting import decide_recommendation
 from config.rules import load_pipeline, load_rules
-from agents.rag_agents.sql_tool import UnsafeSQLError, validate_sql
+from core_agents.rag_agents.sql_tool import UnsafeSQLError, validate_sql
 from tests.conftest import CLEAN_INVOICE
 from tests.log_helper import capture_logs_to
 
@@ -25,7 +30,12 @@ log = logging.getLogger("test_units")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
-    with capture_logs_to(__file__, logger_names=("test_units", "agents.files", "agents.parsing")) as path:
+    """Capture module-scoped unit test, file, and parsing logs to test_units.log.
+
+    Yields:
+        Path to the captured log file for the duration of the module.
+    """
+    with capture_logs_to(__file__, logger_names=("test_units", "core_agents.files", "core_agents.parsing")) as path:
         log.info("=== START: Core Pure Business Logic Unit Tests ===")
         yield path
         log.info("=== END: Core Pure Business Logic Unit Tests ===")
@@ -33,6 +43,7 @@ def _grouped_log():
 
 @pytest.fixture(autouse=True)
 def _log_each_test(request):
+    """Log start and completion markers around each individual test function."""
     log.info("RUN: %s", request.node.name)
     yield
     log.info("DONE: %s", request.node.name)
@@ -42,6 +53,7 @@ def _log_each_test(request):
     ("1.234,56", "1234.56"), ("1,234.56", "1234.56"), ("€ 12,50", "12.50"), ("1,250", "1250"),
     ("25.00", "25.00"), (40, "40"), ("abc", None), (None, None)])
 def test_parse_decimal(raw, expected):
+    """Verify parse_decimal converts locale/currency numbers and rejects invalid text."""
     assert coerce.parse_decimal(raw) == (Decimal(expected) if expected else None)
 
 
@@ -49,15 +61,22 @@ def test_parse_decimal(raw, expected):
     ("2025-05-02", date(2025, 5, 2)), ("02.05.2025", date(2025, 5, 2)), ("02/05/2025", date(2025, 5, 2)),
     ("2 May 2025", date(2025, 5, 2)), ("31/31/2025", None)])
 def test_parse_date(raw, expected):
+    """Verify parse_date converts supported date formats and returns None on invalid dates."""
     assert coerce.parse_date(raw) == expected
 
 
 def test_currency_symbols():
+    """Verify currency symbols and lowercase codes normalize to uppercase ISO codes."""
     m = load_rules().currency_symbol_map
     assert coerce.normalize_currency("€", m) == "EUR" and coerce.normalize_currency("usd", m) == "USD"
 
 
 def test_build_invoice_is_lenient_and_uses_fallbacks():
+    """Verify build_invoice applies metadata/text fallbacks and records invalid fields.
+
+    Confirms PO and vendor ID derivation, invalid date tracking in
+    ``extras['invalid_fields']``, and removal/renumbering of blank line items.
+    """
     raw = {"header": {"invoice_no": "RE-1", "invoice_date": "31/31/2025", "currency": "€",
                       "total_amount": "1.826,00", "po_number": None, "vendor_id": None},
            "line_items": [{"line_no": 7, "item_code": "SKU-301", "qty": "40", "unit_price": "25,00", "total": "1000"},
@@ -71,12 +90,14 @@ def test_build_invoice_is_lenient_and_uses_fallbacks():
 
 
 def test_clean_invoice_has_no_data_findings():
+    """Verify a complete, valid invoice produces zero data validation discrepancies."""
     inv = ExtractedInvoice.model_validate(CLEAN_INVOICE)
     inv.header.vendor_id = "VEND-004"
     assert validate_invoice_data(inv, load_rules(), load_pipeline(), ocr_confidence=None) == []
 
 
 def test_data_findings_use_rules_yaml_actions():
+    """Verify data validation maps each check failure to its configured rules.yaml action."""
     data = {**CLEAN_INVOICE, "header": {**CLEAN_INVOICE["header"], "currency": "JPY", "total_amount": "9999"}}
     found = {d.check_code: d.action for d in validate_invoice_data(
         ExtractedInvoice.model_validate(data), load_rules(), load_pipeline(), ocr_confidence=40)}
@@ -87,6 +108,7 @@ def test_data_findings_use_rules_yaml_actions():
 
 
 def test_recommendation_policy():
+    """Verify decide_recommendation routes low translation confidence to manual_review."""
     rules = load_rules()
     assert decide_recommendation([], translation_confidence=None, rules=rules)[0] == "approve"
     assert decide_recommendation([], translation_confidence=0.9, rules=rules)[0] == "manual_review"
@@ -94,6 +116,12 @@ def test_recommendation_policy():
 
 
 def test_corrections_overlay_does_not_touch_original():
+    """Verify apply_corrections returns a modified copy and rejects out-of-range lines.
+
+    Confirms the input ``ExtractedInvoice`` remains unchanged after applying a
+    line-item correction and that targeting a nonexistent line raises
+    ``CorrectionError``.
+    """
     inv = ExtractedInvoice.model_validate(CLEAN_INVOICE)
     from datetime import UTC, datetime
     out = corrections.apply_corrections(inv, [StoredCorrection(field_path="line_items[2].qty", corrected_value="61",
@@ -110,6 +138,7 @@ def test_corrections_overlay_does_not_touch_original():
     "WITH x AS (SELECT * FROM audit.discrepancies) SELECT count(*) FROM x",
     "SELECT comment, reviewer FROM human_feedback"])
 def test_safe_sql_is_wrapped_in_limit(sql):
+    """Verify read-only queries on allowed audit views/tables get wrapped with LIMIT."""
     assert validate_sql(sql, max_rows=50).endswith("LIMIT 50")
 
 
@@ -118,11 +147,13 @@ def test_safe_sql_is_wrapped_in_limit(sql):
     "SELECT * FROM agent.checkpoints", "SELECT * FROM audit.invoice_audit", "UPDATE audit.reports SET summary=''",
     "SELECT * INTO audit.evil FROM audit.v_invoice_summary", "SELECT 1 -- comment", "COPY audit.reports TO '/tmp/x'"])
 def test_unsafe_sql_rejected(sql):
+    """Verify mutating, multi-statement, comment, or disallowed-table SQL raises UnsafeSQLError."""
     with pytest.raises(UnsafeSQLError):
         validate_sql(sql, max_rows=50)
 
 
 def test_blake3_file_matches_reference_digest(tmp_path):
+    """Verify blake3_file matches the reference blake3 digest for non-empty and empty files."""
     from blake3 import blake3
 
     payload = b"invoice payload" * 1024
@@ -137,11 +168,17 @@ def test_blake3_file_matches_reference_digest(tmp_path):
 
 
 def test_compute_checksum_rejects_empty_and_oversized_before_hashing(env, make_file, monkeypatch):
+    """Verify compute_checksum fails empty and oversized files without invoking blake3_file.
+
+    Replaces ``files.blake3_file`` with a failing sentinel so the test proves
+    size validation short-circuits before any file hashing occurs.
+    """
     from workflows.ingestion import nodes
 
     called = False
 
     def fail_if_called(path):
+        """Sentinel hash function that fails the test if reached for invalid file sizes."""
         nonlocal called
         called = True
         raise AssertionError("blake3_file should not be called for invalid sizes")
@@ -159,6 +196,7 @@ def test_compute_checksum_rejects_empty_and_oversized_before_hashing(env, make_f
 
 
 def test_archive_never_overwrites(tmp_path):
+    """Verify archive_file generates a unique destination path on filename collisions."""
     src, dest = tmp_path / "in", tmp_path / "out"
     src.mkdir()
     (src / "a.pdf").write_bytes(b"1")
@@ -168,9 +206,10 @@ def test_archive_never_overwrites(tmp_path):
 
 
 def test_docx_table_keeps_equal_adjacent_cells(tmp_path):
+    """Verify extract_docx preserves adjacent table cells that share identical text values."""
     from docx import Document
 
-    from agents.extraction import extract_docx
+    from core_agents.extraction import extract_docx
     d = Document()
     d.add_paragraph("INVOICE")
     t = d.add_table(rows=1, cols=4)

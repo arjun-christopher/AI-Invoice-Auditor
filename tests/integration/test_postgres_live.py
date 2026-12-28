@@ -36,8 +36,8 @@ from langgraph.types import Command, interrupt
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from agents.domain import Action, Discrepancy
-from agents.rag_agents import sql_tool
+from core_agents.domain import Action, Discrepancy
+from core_agents.rag_agents import sql_tool
 from integrations import locks, pool, repositories
 from tests.conftest import CLEAN_INVOICE
 from tests.integration._live_env import load_dotenv_dict, pg_dsn, port_open
@@ -48,7 +48,8 @@ log = logging.getLogger("test_postgres_live")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
-    with capture_logs_to(__file__, logger_names=("test_postgres_live", "integrations.pool", "agents.rag_agents.sql_tool")) as path:
+    """Capture live PostgreSQL integration test, pool, and SQL tool logs to a log file."""
+    with capture_logs_to(__file__, logger_names=("test_postgres_live", "integrations.pool", "core_agents.rag_agents.sql_tool")) as path:
         log.info("=== START: Live PostgreSQL 16 Integration Tests ===")
         yield path
         log.info("=== END: Live PostgreSQL 16 Integration Tests ===")
@@ -56,6 +57,7 @@ def _grouped_log():
 
 @pytest.fixture(scope="module")
 def pg_env():
+    """Build and verify PostgreSQL role DSNs from .env, or skip if Postgres is unreachable."""
     if not port_open("127.0.0.1", 5432):
         pytest.skip("PostgreSQL container is not listening on 127.0.0.1:5432")
     env = load_dotenv_dict()
@@ -101,6 +103,7 @@ def _cleanup_invoices(super_dsn: str, invoice_ids: list[str], thread_ids: list[s
 
 
 def test_schemas_tables_column_types_and_erp_seed_data(pg_env):
+    """Verify agent/erp/audit schemas, invoice_audit column types, and seeded ERP counts."""
     log.info("--- [1/7] Verify 3 schemas (agent, erp, audit), column types, and seeded ERP counts ---")
     with psycopg.connect(pg_env["super"], row_factory=dict_row) as conn:
         schemas = {r["schema_name"] for r in conn.execute(
@@ -134,6 +137,11 @@ def test_schemas_tables_column_types_and_erp_seed_data(pg_env):
 
 
 def test_least_privilege_roles_enforce_service_boundaries(pg_env):
+    """Verify PostgreSQL privileges for agent_app, erp_service, and audit_reader roles.
+
+    Confirms agent_app cannot read erp.*, erp_service is SELECT-only on erp.*, and
+    audit_reader enforces read-only transactions, 5s timeout, and audit-only access.
+    """
     log.info("--- [2/7] Least-privilege role isolation: agent_app, erp_service, audit_reader ---")
     # 1. agent_app: MUST NOT read erp.* (Spec 3.4)
     with psycopg.connect(pg_env["agent"]) as conn:
@@ -171,6 +179,11 @@ def test_least_privilege_roles_enforce_service_boundaries(pg_env):
 
 
 def test_repositories_append_only_triggers_partial_unique_and_sql_tool(pg_env, monkeypatch: pytest.MonkeyPatch):
+    """Verify repository CRUD, checksum uniqueness, triggers, audit view, and sql_tool.
+
+    Runs against live PostgreSQL pools and deletes only the synthetic invoice IDs
+    created during the test in a finally block.
+    """
     log.info("--- [3/7] Live repositories CRUD, append-only triggers, partial unique index, view & sql_tool ---")
     agent_pool = ConnectionPool(pg_env["agent"], min_size=1, max_size=4, open=True,
                                 kwargs={"row_factory": dict_row, "autocommit": False, "options": "-c search_path=audit"})
@@ -289,6 +302,7 @@ def test_repositories_append_only_triggers_partial_unique_and_sql_tool(pg_env, m
 
 
 def test_advisory_lock_mutual_exclusion_live(pg_env, monkeypatch: pytest.MonkeyPatch):
+    """Verify locks.invoice_lock rejects concurrent acquisition and unlocks on exit."""
     log.info("--- [4/7] Live PostgreSQL session advisory lock mutual exclusion (InvoiceBusyError) ---")
     agent_pool = ConnectionPool(pg_env["agent"], min_size=2, max_size=4, open=True,
                                 kwargs={"row_factory": dict_row, "autocommit": False, "options": "-c search_path=audit"})
@@ -309,6 +323,11 @@ def test_advisory_lock_mutual_exclusion_live(pg_env, monkeypatch: pytest.MonkeyP
 
 
 def test_langgraph_postgres_checkpointer_interrupt_and_resume_across_instances(pg_env, monkeypatch: pytest.MonkeyPatch):
+    """Verify LangGraph PostgresSaver persists interrupts across distinct graph instances.
+
+    Checks agent schema tables and runs interrupt/resume either directly in-process
+    or inside the running agent container when host venv lacks the postgres checkpointer.
+    """
     log.info("--- [5/7] Live LangGraph PostgresSaver (schema `agent`): interrupt & resume across graph instances ---")
     import importlib.util
     import subprocess
@@ -407,12 +426,13 @@ def test_langgraph_postgres_checkpointer_interrupt_and_resume_across_instances(p
 
 
 def test_live_db_constraints_enforce_enums_and_line_uniqueness(pg_env):
+    """Verify PostgreSQL CHECK constraints reject invalid file_type and status inserts."""
     log.info("--- [6/7] Live CHECK constraints (file_type, status, recommendation, human_feedback) ---")
     with psycopg.connect(pg_env["agent"]) as conn:
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute(
                 "INSERT INTO audit.invoice_audit (invoice_id, file_name, file_path, file_checksum, file_type, status) "
-                "VALUES (%s, 'a.txt', '/a.txt', %s, 'txt', 'extracted')",
+                "VALUES (%s, 'a.csv', '/a.csv', %s, 'csv', 'extracted')",
                 (str(uuid.uuid4()), "a" * 64),
             )
         conn.rollback()
@@ -427,6 +447,7 @@ def test_live_db_constraints_enforce_enums_and_line_uniqueness(pg_env):
 
 
 def test_live_reader_role_query_via_streamlit_db_queries(pg_env):
+    """Verify audit_reader can execute every SELECT statement in streamlit_ui.lib.db.TABLES."""
     log.info("--- [7/7] Live audit_reader executes all 6 dashboard view/table SELECT statements ---")
     from streamlit_ui.lib.db import TABLES
     with psycopg.connect(pg_env["reader"], row_factory=dict_row, options="-c search_path=audit") as conn:

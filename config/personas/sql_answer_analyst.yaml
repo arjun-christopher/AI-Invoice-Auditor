@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Audit SQL Answer Analyst Agent
-# Used by: agents/rag_agents/rag.py (answer_from_rows)
+# Used by: core_agents/rag_agents/rag.py (answer_from_rows)
 # =============================================================
 
 name: "Audit Data Analyst"

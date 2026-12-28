@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Audit Query Router Agent
-# Used by: agents/rag_agents/rag.py (classify_question)
+# Used by: core_agents/rag_agents/rag.py (classify_question)
 # =============================================================
 
 name: "Audit Query Router"

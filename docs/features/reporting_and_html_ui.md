@@ -1,6 +1,6 @@
-# Audit Reporting & HTML/PDF Delivery to Streamlit UI Guide
+# Audit Reporting & HTML/PDF/CSV Delivery to Streamlit UI Guide
 
-> **Audience:** Written for anyone—including non-technical finance auditors and engineers. It explains how the Reporting Agent decides its recommendation (`approve`, `manual_review`, or `reject`), writes machine-readable JSON and print-ready standalone HTML5 reports (safely protected against XSS injection), exports zero-dependency monochrome PDF 1.4 reports on demand, commits them atomically before human review starts, and securely passes HTML/PDF reports from the `agent` container to the `streamlit-ui` dashboard to render directly inside an embedded `st.iframe` with one-click download buttons.
+> **Audience:** Written for anyone—including non-technical finance auditors and engineers. It explains how the Reporting Agent decides its recommendation (`approve`, `manual_review`, or `reject`), writes machine-readable JSON and print-ready standalone HTML5 reports (safely protected against XSS injection), exports zero-dependency monochrome PDF 1.4 and formula-injection-safe CSV reports on demand, commits them atomically before human review starts, and securely passes HTML/PDF/CSV reports from the `agent` container to the `streamlit-ui` dashboard to render directly inside an embedded `st.iframe` with one-click download buttons.
 
 ---
 
@@ -11,13 +11,14 @@ After Data Validation and Business Validation finish comparing an invoice agains
 This subsystem handles **generating JSON, HTML5, and print-ready PDF reports AND delivering them safely to the browser**:
 1. **Deterministic Recommendation Policy (`decide_recommendation`):** Never delegates approve/reject recommendations to an LLM—strict policy rules from `config/rules.yaml` guarantee identical findings always produce the exact same recommendation.
 2. **Executive Prose Summary (`summarize`):** Calls `LLM_FAST_MODEL` (Amazon Nova 2 Lite) with `report_summarizer.yaml` to write a concise plain-English summary (≤120 words). If Bedrock is temporarily unreachable or returns blank text, it seamlessly falls back to a clean deterministic template (`_fallback_summary`) so an audit report is **never lost**.
-3. **Versioned Outputs (`v<N>.json` + `v<N>.html` + on-demand PDF):**
+3. **Versioned Outputs (`v<N>.json` + `v<N>.html` + on-demand PDF & CSV):**
    - **JSON (`v1.json`, `v2.json`, ...):** Stored both on the `/outputs/reports/<invoice_id>/` volume and inside `audit.reports.report_json` (JSONB) in PostgreSQL for RAG indexing and downstream tooling.
    - **HTML5 (`v1.html`, `v2.html`, ...):** Self-contained, print-ready formal audit statement featuring invoice header details, formatted source language (`Full Name (code)`, e.g. `German (de)`), OCR & translation confidence, line-item table, validation discrepancies, and the matched ERP Purchase Order snapshot—supporting both `review` view (System Recommendation badge) and `document` view (Current Invoice Status badge + recommendation subtitle).
-   - **PDF (`agents/report_pdf.py`):** Zero-dependency monochrome PDF 1.4 generator with automatic multi-page pagination, repeating table headers, footers, and the same `review` / `document` view modes.
+   - **PDF (`core_agents/report_pdf.py`):** Zero-dependency monochrome PDF 1.4 generator with automatic multi-page pagination, repeating table headers, footers, and the same `review` / `document` view modes.
+   - **CSV (`core_agents/reporting.py → render_csv`):** Formula-injection-safe CSV audit statement (`SUMMARY`, `LINE_ITEM`, and `DISCREPANCY` sections) exported on demand via `?format=csv` for spreadsheet workflows.
 4. **Secure Service-to-Service Delivery to Streamlit UI:**
    - The `streamlit-ui` container intentionally has **no filesystem mount** to `/outputs/reports/`.
-   - Instead, Streamlit fetches reports over the internal Docker bridge network via `GET http://agent:8000/invoices/{invoice_id}/reports/{version}?format=html|pdf&view=review|document` and renders the HTML directly inside an always-visible **Detailed Audit Report** card (`st.iframe(..., height=720)`) with **Download HTML** and **Download PDF** buttons—displayed as the **first tab** on both the **Review** (`Report` tab) and **Documents** (`Reports` tab, latest version expanded by default) pages.
+   - Instead, Streamlit fetches reports over the internal Docker bridge network via `GET http://agent:8000/invoices/{invoice_id}/reports/{version}?format=html|pdf|csv&view=review|document` and renders the HTML directly inside an always-visible **Detailed Audit Report** card (`st.iframe(..., height=720)`) with **Download HTML**, **Download PDF**, and **Download CSV** buttons—displayed as the **first tab** on both the **Review** (`Report` tab) and **Documents** (`Reports` tab, latest version expanded by default) pages.
 
 ---
 
@@ -25,7 +26,7 @@ This subsystem handles **generating JSON, HTML5, and print-ready PDF reports AND
 
 ```text
 .
-├── agents/
+├── core_agents/
 │   ├── reporting.py                      # decide_recommendation, build_report, summarize, render_html, write_report_files
 │   └── report_pdf.py                     # Zero-dependency print-ready PDF 1.4 generator (render_pdf)
 ├── config/
@@ -60,7 +61,7 @@ This subsystem handles **generating JSON, HTML5, and print-ready PDF reports AND
 ```mermaid
 sequenceDiagram
     participant Node as Validation Subgraph<br/>(generate_report)
-    participant Rep as agents/reporting.py &<br/>report_pdf.py
+    participant Rep as core_agents/reporting.py &<br/>report_pdf.py
     participant Disk as /outputs/reports Volume
     participant PG as PostgreSQL (audit.*)
     participant API as Agent FastAPI (:8000)
@@ -84,7 +85,7 @@ sequenceDiagram
 
 ## 4. Detailed Script-by-Script Walkthrough
 
-### A. `agents/reporting.py`
+### A. `core_agents/reporting.py`
 1. **Recommendation Priority Matrix (`decide_recommendation`):**
    Evaluated strictly from highest severity downward:
    - Any discrepancy with `action == Action.REJECT` → **`Recommendation.REJECT`** (lists every reject reason).
@@ -97,9 +98,9 @@ sequenceDiagram
 3. **Resilient Summary (`summarize` + `_fallback_summary`):**
    - Calls `llm.complete(..., model=LLM_FAST_MODEL, system=persona("report_summarizer"), max_tokens=400)`.
    - Wraps the call in `try/except Exception` and checks for blank output—falling back cleanly to `_fallback_summary(report)` so an LLM glitch never blocks report creation!
-4. **Standalone HTML5 & Print-Ready PDF Renderers (`render_html` / `agents/report_pdf.py::render_pdf`):**
+4. **Standalone HTML5 & Print-Ready PDF Renderers (`render_html` / `core_agents/report_pdf.py::render_pdf`):**
    - Uses `jinja2.Environment(autoescape=True)` so untrusted vendor names or line descriptions like `<script>alert("xss")</script>` are safely escaped to `&lt;script&gt;...&lt;/script&gt;`.
-   - Formats **Source Language** consistently via `agents/language.py::format_language()` as **`Full Name (code)`** (e.g., `German (de)`, `English (en)`, `Spanish (es)`) in both HTML and PDF reports.
+   - Formats **Source Language** consistently via `core_agents/language.py::format_language()` as **`Full Name (code)`** (e.g., `German (de)`, `English (en)`, `Spanish (es)`) in both HTML and PDF reports.
    - Supports both `review` view (primary badge = System Recommendation) and `document` view (primary badge = Current Invoice Status with recommendation subtitle).
 5. **Crash-Safe Atomic File Writing (`_atomic_write` & `write_report_files`):**
    - Writes to a hidden temporary file inside the same directory (`tempfile.mkstemp(dir=path.parent, suffix=".tmp")`), flushes/closes it, and atomically swaps it into place with `os.replace(tmp, path)`. Cleans up the `.tmp` file on any exception—a power loss or container kill can never leave a half-written JSON or HTML report!
@@ -136,7 +137,7 @@ sequenceDiagram
 2026-11-20 04:55:45 | INFO    | test_reporting |   info only does not block approve           -> rec=approve       | reasons=['no discrepancies; all checks passed']
 2026-11-20 04:55:45 | INFO    | test_reporting |   reject overrides flag & manual_review      -> rec=reject        | reasons=['reject: issue']
 2026-11-20 04:55:45 | INFO    | test_reporting | --- [3/6] summarize() uses LLM prose and falls back cleanly on LLM error or blank text ---
-2026-11-20 04:55:45 | WARNING | agents.reporting | summary LLM failed, using template: Bedrock timeout
+2026-11-20 04:55:45 | WARNING | core_agents.reporting | summary LLM failed, using template: Bedrock timeout
 2026-11-20 04:55:45 | INFO    | test_reporting |   rendered HTML size=2477 bytes
 2026-11-20 04:55:45 | INFO    | test_reporting | PASS [5/6]: Jinja2 autoescape neutralizes all HTML/JS injection in report output
 2026-11-20 04:55:45 | INFO    | test_reporting |   files written in 44444444-...: ['v1.html', 'v1.json', 'v2.html', 'v2.json']
@@ -153,3 +154,14 @@ sequenceDiagram
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_reporting.py tests/unit/test_agent_api.py tests/unit/test_streamlit_ui.py tests/integration/test_services_live.py -v
 ```
+
+---
+
+## 6. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Version-to-Version Diff View** | Stores immutable versioned reports (`v1`, `v2`, ...) on disk and lets auditors view any version individually. | Add a side-by-side diff view highlighting exactly which fields, discrepancies, and recommendations changed between `v1` and `v2`. |
+| **Rich Branded PDF Layout** | `report_pdf.py` generates a clean monochrome PDF 1.4 statement with zero external browser dependencies. | Optionally support color severity badges, company header logo, and clickable internal anchors while keeping pure-Python PDF generation. |
+| **Scheduled Executive Digest** | Reports are generated and downloaded per invoice on demand. | Add an optional weekly summary report (total spend audited, auto-approve rate, top vendor discrepancy categories) exportable as PDF/CSV. |
+| **Signed Report Integrity Hash** | Writes atomic JSON/HTML files on disk with DB metadata. | Store a SHA-256 digest of each generated report version in `audit.audit_reports` to make exported statements tamper-evident. |

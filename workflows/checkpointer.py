@@ -16,6 +16,7 @@ from integrations.pool import get_checkpointer_pool
 
 
 def create_checkpointer() -> PostgresSaver:
+    """Initialize a LangGraph ``PostgresSaver`` on the checkpointer pool and ensure tables exist."""
     saver = PostgresSaver(get_checkpointer_pool())
     saver.setup()
     return saver

@@ -38,10 +38,15 @@ data/metadata/*
 # Generated reports and runtime logs (keep folder placeholders)
 outputs/reports/*
 !outputs/reports/.gitkeep
+outputs/ci/
+.cache/
 logs/*
 !logs/system/
 !logs/docker/
 !logs/agent/
+!logs/mcp/
+!logs/a2a/
+!logs/guardrails/
 !logs/mock-erp/
 !logs/streamlit/
 !logs/redis/
@@ -55,9 +60,6 @@ logs/.collector.pid
 # Local Docker overrides
 compose.override.yaml
 docker-compose.override.yml
-
-# Local reference Word document (untracked)
-docs/reference/AI_Invoice_Auditor_Containerized_Capstone_final-FA3-R.docx
 
 # Editors and OS files
 .vscode/

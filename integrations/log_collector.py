@@ -1,4 +1,4 @@
-"""Automatic real-time corporate-standard log collector for AI Invoice Auditor.
+"""Automatic real-time structured log collector for AI Invoice Auditor.
 
 Runs automatically inside the ``agent`` container on ``docker compose up -d``
 (via ``main.py`` lifespan when ``LOG_COLLECTOR_ENABLED=true``) and can also be
@@ -61,6 +61,9 @@ CATEGORIES: tuple[str, ...] = (
     "system",
     "docker",
     "agent",
+    "mcp",
+    "a2a",
+    "guardrails",
     "mock-erp",
     "streamlit",
     "redis",
@@ -81,6 +84,9 @@ CATEGORY_DESCRIPTIONS: dict[str, str] = {
     "system": "Unified real-time timeline across all 6 services and Docker lifecycle",
     "docker": "Docker Engine inventory, Compose lifecycle events, and container resource health",
     "agent": "Docker container 'agent' (FastAPI, LangGraph workflow, FolderMonitor, RAG)",
+    "mcp": "FastMCP tool plane (mcp-document, mcp-validation, mcp-rag tool calls & discovery)",
+    "a2a": "Agent-to-Agent (A2A) protocol gateway (lg-invoice-auditor, adk-validation-agent, adk-rag-agent)",
+    "guardrails": "Responsible AI (RAI) guardrails audit trail (Lakera Guard, Guardrails AI, PII/secret/grounding scanners)",
     "mock-erp": "Docker container 'mock-erp' (Read-only ERP HTTP API over Postgres erp schema)",
     "streamlit": "Docker container 'streamlit-ui' (HITL Auditor Dashboard, UI actions & API/DB client)",
     "redis": "Docker container 'redis' (Redis 7 ephemeral cache notices & memory/hit telemetry)",
@@ -95,14 +101,18 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(postgres(?:ql)?://[^:\s/@]+:)([^@\s]+)(@)", re.IGNORECASE), r"\1***\3"),
     (re.compile(r"(redis://[^:\s/@]*:)([^@\s]+)(@)", re.IGNORECASE), r"\1***\3"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AKIA***REDACTED***"),
+    (re.compile(r"(imaps?://[^:\s/]+:)([^@\s]+)(@)", re.IGNORECASE), r"\1***\3"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AKIA***REDACTED***"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (
         re.compile(
-            r"(\b(?:AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|PASSWORD|SECRET|API_KEY|ACCESS_TOKEN)\s*[=:]\s*)([^\s,;\"']+)",
+            r"(\b(?:AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|LAKERA_GUARD_API_KEY|LANGFUSE_SECRET_KEY|GRAFANA_ADMIN_PASSWORD|GF_SECURITY_ADMIN_PASSWORD|IMAP_PASSWORD|IMAP_APP_PASSWORD|EMAIL_WEBHOOK_SECRET|A2A_SERVICE_SECRET|PASSWORD|SECRET|API_KEY|ACCESS_TOKEN)\s*[=:]\s*)([^\s,;\"']+)",
             re.IGNORECASE,
         ),
         r"\1***",
     ),
+    (re.compile(r"(\bBearer\s+)([A-Za-z0-9._~+/-]+=*)", re.IGNORECASE), r"\1***"),
+    (re.compile(r"\b(?:sk-lf-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{16,})\b"), "[REDACTED_TOKEN]"),
 )
 
 _DOCKER_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s?(.*)$")
@@ -156,7 +166,7 @@ _IGNORED_DOCKER_ACTIONS = frozenset({
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class LogRecord:
-    """Single normalized corporate-standard log entry."""
+    """Single normalized structured log entry."""
 
     timestamp: str
     level: str
@@ -165,15 +175,18 @@ class LogRecord:
     message: str
 
     def format_line(self) -> str:
+        """Render the record as a pipe-delimited single log line with padded columns."""
         comp = self.component if len(self.component) <= 25 else self.component[:22] + "..."
         return f"{self.timestamp} | {self.level:<7} | {self.service:<12} | {comp:<25} | {self.message}"
 
 
 def utc_now() -> datetime:
+    """Return the current timezone-aware UTC datetime."""
     return datetime.now(UTC)
 
 
 def format_utc_ts(dt: datetime | None = None) -> str:
+    """Format a UTC datetime as an ISO-8601 millisecond timestamp ending in ``Z``."""
     now = dt or utc_now()
     return f"{now.strftime('%Y-%m-%dT%H:%M:%S')}.{now.microsecond // 1000:03d}Z"
 
@@ -185,10 +198,12 @@ def format_filename_dt(dt: datetime | None = None) -> str:
 
 
 def strip_ansi(text: str) -> str:
+    """Remove ANSI terminal escape sequences from ``text``."""
     return _ANSI_RE.sub("", text)
 
 
 def redact_secrets(text: str) -> str:
+    """Mask DSN passwords, AWS keys, private keys, bearer tokens, and secret env values."""
     cleaned = text
     for pattern, repl in _SECRET_PATTERNS:
         cleaned = pattern.sub(repl, cleaned)
@@ -196,6 +211,7 @@ def redact_secrets(text: str) -> str:
 
 
 def _normalize_level(raw: str) -> str:
+    """Map service-specific severity labels (e.g. WARN, LOG, FATAL) to standard Python levels."""
     upper = raw.strip().upper()
     mapping = {
         "WARN": "WARNING",
@@ -213,6 +229,7 @@ def _normalize_level(raw: str) -> str:
 
 
 def _normalize_iso_ms(ts_raw: str) -> str:
+    """Normalize a UTC ISO-8601 timestamp string to exact 3-digit millisecond precision."""
     base = ts_raw.rstrip("Z")
     if "." in base:
         head, frac = base.split(".", 1)
@@ -222,6 +239,7 @@ def _normalize_iso_ms(ts_raw: str) -> str:
 
 
 def split_docker_timestamp(raw_line: str, *, fallback_ts: str | None = None) -> tuple[str, str]:
+    """Strip ANSI codes and split a leading Docker RFC3339 timestamp from the message body."""
     clean = strip_ansi(raw_line).rstrip("\r\n")
     m = _DOCKER_TS_RE.match(clean)
     if m:
@@ -230,10 +248,12 @@ def split_docker_timestamp(raw_line: str, *, fallback_ts: str | None = None) -> 
 
 
 def _is_health_noise(text: str) -> bool:
+    """Return True if ``text`` matches a routine HTTP 200 health-check log line."""
     return any(p.search(text) for p in _NOISE_HTTP_PATTERNS)
 
 
 def _simplify_qdrant_component(module: str) -> str:
+    """Collapse verbose Qdrant Rust module paths into concise ``qdrant.<subsystem>`` labels."""
     if module.startswith("actix_web"):
         return "qdrant.http"
     if module.startswith("storage::"):
@@ -252,7 +272,7 @@ def normalize_service_line(
     *,
     fallback_ts: str | None = None,
 ) -> LogRecord | None:
-    """Parse one raw container log line into a uniform corporate ``LogRecord``."""
+    """Parse one raw container log line into a uniform ``LogRecord``."""
     ts, body = split_docker_timestamp(raw_line, fallback_ts=fallback_ts)
     stripped = body.strip()
     if not stripped:
@@ -468,10 +488,12 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection speaking directly over a Unix domain socket."""
 
     def __init__(self, socket_path: str, timeout: float | None = 5.0) -> None:
+        """Initialize an HTTP connection bound to a local Unix socket path."""
         super().__init__("localhost", timeout=timeout)
         self._socket_path = socket_path
 
     def connect(self) -> None:
+        """Open and connect an ``AF_UNIX`` stream socket to the Docker daemon socket."""
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         if self.timeout is not None:
             sock.settimeout(self.timeout)
@@ -527,6 +549,7 @@ def decode_docker_multiplexed_stream(resp: http.client.HTTPResponse) -> Iterator
 
 
 def _human_bytes(num: float) -> str:
+    """Format a byte count using binary IEC units (B, KiB, MiB, GiB, TiB, PiB)."""
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if abs(num) < 1024.0:
             return f"{num:.1f}{unit}" if unit != "B" else f"{int(num)}B"
@@ -566,11 +589,13 @@ class DockerUnixClient:
     """Thread-safe Docker Engine REST client over ``/var/run/docker.sock``."""
 
     def __init__(self, socket_path: str = DEFAULT_DOCKER_SOCKET) -> None:
+        """Initialize the client for ``socket_path`` and track open streaming connections."""
         self.socket_path = socket_path
         self._lock = threading.Lock()
         self._active_conns: set[_UnixHTTPConnection] = set()
 
     def available(self) -> bool:
+        """Return True if the Docker Unix socket exists and responds HTTP 200 to ``/_ping``."""
         if not hasattr(socket, "AF_UNIX") or not os.path.exists(self.socket_path):
             return False
         try:
@@ -586,6 +611,7 @@ class DockerUnixClient:
             return False
 
     def get_json(self, path: str, *, timeout: float = 5.0) -> Any:
+        """Send a GET request to the Docker Engine API and parse the JSON response or return None."""
         conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
         try:
             conn.request("GET", path)
@@ -600,6 +626,7 @@ class DockerUnixClient:
             conn.close()
 
     def open_stream(self, path: str) -> tuple[_UnixHTTPConnection, http.client.HTTPResponse] | None:
+        """Open a long-lived streaming GET request and register the connection for clean shutdown."""
         conn = _UnixHTTPConnection(self.socket_path, timeout=None)
         with self._lock:
             self._active_conns.add(conn)
@@ -616,6 +643,7 @@ class DockerUnixClient:
             return None
 
     def close_conn(self, conn: _UnixHTTPConnection) -> None:
+        """Unregister, shut down, and close a single streaming Unix socket connection."""
         with self._lock:
             self._active_conns.discard(conn)
         try:
@@ -629,6 +657,7 @@ class DockerUnixClient:
             pass
 
     def close_all(self) -> None:
+        """Force-shutdown and close all currently registered streaming connections."""
         with self._lock:
             conns = list(self._active_conns)
             self._active_conns.clear()
@@ -659,6 +688,7 @@ class CategoryLogWriter:
         max_files: int = 30,
         session_dt: datetime | None = None,
     ) -> None:
+        """Create the category folder and open an initial datetime-stamped log file."""
         self.logs_dir = logs_dir
         self.category = category
         self.folder = logs_dir / category
@@ -674,10 +704,12 @@ class CategoryLogWriter:
 
     @property
     def current_path(self) -> Path:
+        """Return the path of the currently open log file for this category."""
         assert self._current_path is not None
         return self._current_path
 
     def _next_path(self, now: datetime) -> Path:
+        """Compute a unique UTC datetime-stamped ``.log`` file path under ``self.folder``."""
         self.folder.mkdir(parents=True, exist_ok=True)
         stamp = format_filename_dt(now)
         candidate = self.folder / f"{stamp}.log"
@@ -688,6 +720,7 @@ class CategoryLogWriter:
         return candidate
 
     def _enforce_retention(self) -> None:
+        """Delete oldest ``.log`` files in ``self.folder`` beyond ``self.max_files``."""
         if self.max_files <= 0 or not self.folder.is_dir():
             return
         files = sorted(self.folder.glob("*.log"), key=lambda p: p.name)
@@ -700,6 +733,7 @@ class CategoryLogWriter:
                     pass
 
     def _open_new_file(self, now: datetime) -> None:
+        """Rotate to a fresh file, write the column header banner, and prune old files."""
         if self._fh is not None:
             try:
                 self._fh.flush()
@@ -728,6 +762,7 @@ class CategoryLogWriter:
         self._enforce_retention()
 
     def write(self, record: LogRecord, *, now: datetime | None = None) -> None:
+        """Format and append one ``LogRecord``, rotating on UTC day rollover or ``max_bytes``."""
         ts_now = now or utc_now()
         day = ts_now.strftime("%Y-%m-%d")
         line = record.format_line() + "\n"
@@ -743,6 +778,7 @@ class CategoryLogWriter:
             self._lines_written += 1
 
     def close(self, *, reason: str = "session_complete") -> None:
+        """Write a closing footer comment, flush, and close the active file handle."""
         with self._lock:
             if self._fh is None:
                 return
@@ -761,6 +797,7 @@ class CategoryLogWriter:
 # Subprocess & HTTP telemetry helpers (read-only, timeout-guarded, zero-crash)
 # ---------------------------------------------------------------------------
 def _run_cmd(cmd: list[str], *, timeout: float = 5.0) -> subprocess.CompletedProcess[str] | None:
+    """Run a subprocess command with captured output and timeout, returning None on OS/timeout error."""
     try:
         return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -768,6 +805,7 @@ def _run_cmd(cmd: list[str], *, timeout: float = 5.0) -> subprocess.CompletedPro
 
 
 def _http_get(url: str, *, timeout: float = 3.0) -> tuple[int | None, str]:
+    """Perform a timeout-bounded HTTP GET and return ``(status_code_or_None, body_or_error)``."""
     req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -784,6 +822,7 @@ def _http_get(url: str, *, timeout: float = 3.0) -> tuple[int | None, str]:
 
 
 def docker_available() -> bool:
+    """Return True if the ``docker`` CLI binary is installed and can reach the daemon."""
     if not shutil.which("docker"):
         return False
     res = _run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=4.0)
@@ -791,6 +830,7 @@ def docker_available() -> bool:
 
 
 def collect_docker_inventory_unix(client: DockerUnixClient, project: str) -> tuple[list[LogRecord], dict[str, tuple[str, str]]]:
+    """Query Engine version, Compose containers, network, and volumes via the Unix socket API."""
     ts = format_utc_ts()
     records: list[LogRecord] = []
     states: dict[str, tuple[str, str]] = {}
@@ -839,6 +879,7 @@ def collect_docker_inventory_unix(client: DockerUnixClient, project: str) -> tup
 
 
 def collect_docker_stats_unix(client: DockerUnixClient, project: str) -> list[LogRecord]:
+    """Collect one-shot CPU, memory, PID, and network stats for running project containers via Unix socket."""
     ts = format_utc_ts()
     flt = urllib.parse.quote(json.dumps({"label": [f"com.docker.compose.project={project}"], "status": ["running"]}))
     containers = client.get_json(f"/containers/json?filters={flt}") or []
@@ -1162,6 +1203,7 @@ class LogCollector:
         postgres_probe: Callable[[], dict[str, Any] | None] | None = None,
         agent_probe: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
+        """Configure paths, Docker transport options, service endpoints, and optional probes."""
         self.logs_dir = Path(logs_dir)
         self.project = project
         self.tail = tail
@@ -1187,8 +1229,11 @@ class LogCollector:
         self._unix_client = DockerUnixClient(docker_socket)
         self._use_unix: bool = False
         self._closed = False
+        self._in_process_root_handler: Any = None
+        self._in_process_guardrails_handler: Any = None
 
     def _init_writers(self) -> None:
+        """Initialize one ``CategoryLogWriter`` per category sharing the session timestamp."""
         session_dt = utc_now()
         self._writers = {
             cat: CategoryLogWriter(
@@ -1202,6 +1247,7 @@ class LogCollector:
         }
 
     def _close_writers(self, reason: str) -> None:
+        """Idempotently flush and close all open category log writers."""
         if self._closed:
             return
         self._closed = True
@@ -1209,10 +1255,12 @@ class LogCollector:
             writer.close(reason=reason)
 
     def _register_proc(self, proc: subprocess.Popen[str]) -> None:
+        """Track an active CLI subprocess so ``stop()`` can terminate it cleanly."""
         with self._procs_lock:
             self._procs.append(proc)
 
     def _unregister_proc(self, proc: subprocess.Popen[str]) -> None:
+        """Remove a finished CLI subprocess from the tracked process list."""
         with self._procs_lock:
             if proc in self._procs:
                 self._procs.remove(proc)
@@ -1220,6 +1268,22 @@ class LogCollector:
     def stop(self) -> None:
         """Signal all streaming threads and close active Docker streams cleanly."""
         self.stop_event.set()
+        if self._in_process_root_handler is not None:
+            try:
+                import logging as _logging
+
+                _logging.getLogger().removeHandler(self._in_process_root_handler)
+            except Exception:
+                pass
+            self._in_process_root_handler = None
+        if self._in_process_guardrails_handler is not None:
+            try:
+                import logging as _logging
+
+                _logging.getLogger("guardrails").removeHandler(self._in_process_guardrails_handler)
+            except Exception:
+                pass
+            self._in_process_guardrails_handler = None
         self._unix_client.close_all()
         with self._procs_lock:
             procs = list(self._procs)
@@ -1240,10 +1304,148 @@ class LogCollector:
             )
             self._close_writers(reason="shutdown")
 
+    def _attach_in_process_agent_handler(self) -> None:
+        """Forward all in-process ``agent`` logger records to ``logs/agent/`` (with sub-plane fan-out).
+
+        Used only in ``telemetry_only`` mode when ``/var/run/docker.sock`` is unavailable so
+        application, MCP, A2A, and guardrail logs are still persisted in real time.
+        """
+        import logging as _logging
+
+        collector = self
+
+        class _InProcessAgentBridge(_logging.Handler):
+            """Logging handler bridging root Python log records to ``logs/agent/`` and sub-planes."""
+
+            def emit(self, record: _logging.LogRecord) -> None:
+                """Normalize, redact, and forward one in-process log record."""
+                if collector._closed or collector.stop_event.is_set():
+                    return
+                try:
+                    raw_msg = record.getMessage()
+                    if record.exc_info:
+                        formatter = _logging.Formatter()
+                        tb = formatter.formatException(record.exc_info)
+                        raw_msg = f"{raw_msg} | {tb.splitlines()[-1] if tb else ''}"
+                    msg = redact_secrets(raw_msg.strip())
+                    if not msg or _is_health_noise(msg):
+                        return
+                    # Append active correlation context if not already present in the message
+                    try:
+                        from config.logging_utils import append_correlation_context
+
+                        msg = append_correlation_context(msg)
+                    except Exception:
+                        pass
+                    collector._emit(
+                        "agent",
+                        LogRecord(
+                            timestamp=format_utc_ts(),
+                            level=_normalize_level(record.levelname),
+                            service="agent",
+                            component=record.name or "app",
+                            message=msg,
+                        ),
+                        mirror_to_system=True,
+                    )
+                except Exception:
+                    pass
+
+        handler = _InProcessAgentBridge()
+        handler.setLevel(_logging.INFO)
+        _logging.getLogger().addHandler(handler)
+        self._in_process_root_handler = handler
+
+    def _attach_in_process_guardrails_handler(self) -> None:
+        """Forward in-process ``guardrails.*`` records directly to ``logs/guardrails/``."""
+        import logging as _logging
+
+        collector = self
+
+        class _GuardrailsAuditBridge(_logging.Handler):
+            """Logging handler bridging ``guardrails.*`` records to the guardrails writer."""
+
+            def emit(self, record: _logging.LogRecord) -> None:
+                """Redact and forward one in-process guardrail log record."""
+                if collector._closed or collector.stop_event.is_set():
+                    return
+                try:
+                    msg = redact_secrets(record.getMessage())
+                    collector._emit(
+                        "guardrails",
+                        LogRecord(
+                            timestamp=format_utc_ts(),
+                            level=_normalize_level(record.levelname),
+                            service="guardrails",
+                            component=record.name,
+                            message=msg,
+                        ),
+                        mirror_to_system=True,
+                    )
+                except Exception:
+                    pass
+
+        handler = _GuardrailsAuditBridge()
+        handler.setLevel(_logging.INFO)
+        _logging.getLogger("guardrails").addHandler(handler)
+        self._in_process_guardrails_handler = handler
+
+    def _is_mcp_record(self, record: LogRecord) -> bool:
+        """Return True if an agent log record belongs to the FastMCP tool plane."""
+        comp = record.component.lower()
+        return comp.startswith("mcp.") or "event=mcp_" in record.message
+
+    def _is_a2a_record(self, record: LogRecord) -> bool:
+        """Return True if an agent log record belongs to the A2A protocol gateway."""
+        comp = record.component.lower()
+        return comp.startswith("a2a.") or "event=a2a_" in record.message
+
+    def _is_guardrails_record(self, record: LogRecord) -> bool:
+        """Return True if an agent log record belongs to RAI guardrails auditing."""
+        comp = record.component.lower()
+        return comp.startswith("guardrails") or "event=guardrail_" in record.message
+
     def _emit(self, category: str, record: LogRecord, *, mirror_to_system: bool = True) -> None:
+        """Write ``record`` to its category writer, fan out sub-planes, and optionally mirror to system."""
         writer = self._writers.get(category)
         if writer is not None:
             writer.write(record)
+        if category == "agent" and self._is_mcp_record(record):
+            mcp_writer = self._writers.get("mcp")
+            if mcp_writer is not None:
+                mcp_writer.write(
+                    LogRecord(
+                        timestamp=record.timestamp,
+                        level=record.level,
+                        service="mcp",
+                        component=record.component,
+                        message=record.message,
+                    )
+                )
+        if category == "agent" and self._is_a2a_record(record):
+            a2a_writer = self._writers.get("a2a")
+            if a2a_writer is not None:
+                a2a_writer.write(
+                    LogRecord(
+                        timestamp=record.timestamp,
+                        level=record.level,
+                        service="a2a",
+                        component=record.component,
+                        message=record.message,
+                    )
+                )
+        if category == "agent" and self._is_guardrails_record(record):
+            gr_writer = self._writers.get("guardrails")
+            if gr_writer is not None:
+                gr_writer.write(
+                    LogRecord(
+                        timestamp=record.timestamp,
+                        level=record.level,
+                        service="guardrails",
+                        component=record.component,
+                        message=record.message,
+                    )
+                )
         if mirror_to_system and category != "system":
             sys_writer = self._writers.get("system")
             if sys_writer is not None:
@@ -1265,7 +1467,7 @@ class LogCollector:
 
     # ------------------------------------------------------------------ snapshot (--once)
     def run_once(self) -> dict[str, Path]:
-        """Collect an immediate corporate snapshot across all 8 categories and exit."""
+        """Collect an immediate log snapshot across all categories and exit."""
         self._init_writers()
         all_system_records: list[LogRecord] = []
         try:
@@ -1307,6 +1509,18 @@ class LogCollector:
                 cat_records.sort(key=lambda r: r.timestamp)
                 for rec in cat_records:
                     self._writers[category].write(rec)
+                    if category == "agent" and self._is_mcp_record(rec) and "mcp" in self._writers:
+                        self._writers["mcp"].write(
+                            LogRecord(rec.timestamp, rec.level, "mcp", rec.component, rec.message)
+                        )
+                    if category == "agent" and self._is_a2a_record(rec) and "a2a" in self._writers:
+                        self._writers["a2a"].write(
+                            LogRecord(rec.timestamp, rec.level, "a2a", rec.component, rec.message)
+                        )
+                    if category == "agent" and self._is_guardrails_record(rec) and "guardrails" in self._writers:
+                        self._writers["guardrails"].write(
+                            LogRecord(rec.timestamp, rec.level, "guardrails", rec.component, rec.message)
+                        )
                     all_system_records.append(rec)
 
             telemetry = collect_service_telemetry(
@@ -1471,6 +1685,7 @@ class LogCollector:
                 self.stop_event.wait(5.0)
 
     def _stream_docker_events_cli(self) -> None:
+        """Stream Docker Engine lifecycle events in real time via ``docker events`` CLI."""
         while not self.stop_event.is_set():
             cmd = [
                 "docker", "events",
@@ -1523,6 +1738,7 @@ class LogCollector:
                 self.stop_event.wait(5.0)
 
     def _emit_telemetry_tick(self, *, include_inventory: bool) -> None:
+        """Emit one round of Docker stats/inventory and read-only service health telemetry."""
         if self._use_unix:
             if include_inventory:
                 inv_records, _ = collect_docker_inventory_unix(self._unix_client, self.project)
@@ -1553,6 +1769,7 @@ class LogCollector:
                 self._emit(cat, rec, mirror_to_system=(cat != "system" and rec.level != "INFO"))
 
     def _telemetry_loop(self) -> None:
+        """Periodically emit Docker and service telemetry ticks until ``stop_event`` is set."""
         # Short initial delay in container mode so streamlit-ui finishes starting too
         if self.prefer_unix_socket:
             if self.stop_event.wait(2.0):
@@ -1587,6 +1804,10 @@ class LogCollector:
                 ),
                 mirror_to_system=True,
             )
+            # In restricted / telemetry-only environments without docker.sock access,
+            # bridge all in-process agent logs directly into logs/agent/ (which fans out
+            # to logs/mcp/, logs/a2a/, logs/guardrails/, and logs/system/) so nothing is lost.
+            self._attach_in_process_agent_handler()
 
         self._threads = [
             threading.Thread(target=self._telemetry_loop, name="log-telemetry-loop", daemon=True),

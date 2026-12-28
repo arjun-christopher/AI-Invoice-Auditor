@@ -42,12 +42,12 @@ with st.expander("Upload New Invoices", expanded=True):
     up_left, up_right = st.columns([3, 1], gap="medium", vertical_alignment="bottom")
     with up_left:
         st.caption(
-            "Accepted formats: .pdf, .docx, .png invoices and optional companion .json metadata "
+            "Accepted formats: .pdf, .docx, .png, .txt invoices and optional companion .json metadata "
             "(up to 50 MB per file)."
         )
         uploads = st.file_uploader(
-            "Select invoice documents (.pdf, .docx, .png) and metadata (.json)",
-            type=["pdf", "docx", "png", "json"],
+            "Select invoice documents (.pdf, .docx, .png, .txt) and metadata (.json)",
+            type=["pdf", "docx", "png", "txt", "json"],
             accept_multiple_files=True,
             key=f"invoice_uploader_{st.session_state['uploader_key']}",
         )

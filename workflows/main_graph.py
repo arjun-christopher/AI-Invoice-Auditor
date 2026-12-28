@@ -28,13 +28,14 @@ from workflows.ingestion.graph import build_ingestion_graph
 from workflows.query.graph import build_query_graph
 from workflows.state import MainState
 from workflows.validation.graph import build_validation_graph
-from agents.domain import FINAL_STATUSES, InvoiceStatus
+from core_agents.domain import FINAL_STATUSES, InvoiceStatus
 
 log = logging.getLogger(__name__)
 State = dict[str, Any]
 
 
 def route_entry(state: State) -> str:
+    """Dispatch graph entry to ``ingestion``, ``load_for_revalidation``, or ``query`` by ``mode``."""
     mode = state.get("mode")
     if mode == "ingest":
         return "ingestion"
@@ -46,11 +47,13 @@ def route_entry(state: State) -> str:
 
 
 def route_after_ingestion(state: State) -> str:
+    """Continue to ``validation`` only when ingestion succeeded with ``EXTRACTED`` status."""
     return "validation" if state.get("status") == InvoiceStatus.EXTRACTED else END
 
 
 @guarded("load_for_revalidation", fail_value=InvoiceStatus.VALIDATION_ERROR)
 def load_for_revalidation(state: State) -> State:
+    """Load persisted invoice extraction data from Postgres and reset review state for revalidation."""
     data = repo.load_invoice_for_validation(state["invoice_id"])
     return {
         "extracted": data["extracted"],
@@ -68,14 +71,17 @@ def load_for_revalidation(state: State) -> State:
 
 
 def route_after_load(state: State) -> str:
+    """Proceed to ``validation`` if ``load_for_revalidation`` succeeded, else terminate."""
     return "validation" if state.get("status") == InvoiceStatus.EXTRACTED else END
 
 
 def route_after_validation(state: State) -> str:
+    """Proceed to ``indexing`` only when validation ends in a finalized decision status."""
     return "indexing" if state.get("status") in FINAL_STATUSES else END
 
 
 def build_main_graph(checkpointer=None):  # noqa: ANN001 - BaseCheckpointSaver
+    """Assemble and compile the top-level invoice auditor graph with its four subgraphs."""
     g = StateGraph(MainState)
     g.add_node("ingestion", build_ingestion_graph())
     g.add_node("load_for_revalidation", load_for_revalidation)

@@ -1,0 +1,190 @@
+# ==============================================================================
+# AI Invoice Auditor — Helm Chart Values (Minikube & Cloud Kubernetes)
+# ==============================================================================
+# Override image repositories/tags via `--set` in CI/CD or a custom values file:
+#   helm upgrade --install invoice-auditor ./helm \
+#     --namespace invoice-auditor-staging --create-namespace \
+#     --set images.agent.repository=ghcr.io/<owner>/<repo>/agent \
+#     --set images.agent.tag=sha-abc1234 \
+#     --wait --timeout 5m --atomic --cleanup-on-fail
+# ==============================================================================
+
+replicaCount: 1
+
+secretName: invoice-auditor-secrets
+configMapName: invoice-auditor-config
+
+# Optional image pull secrets for private registries (e.g. ["ghcr-registry-secret"])
+imagePullSecrets: []
+
+images:
+  agent:
+    repository: agent
+    tag: "v2.3.1"
+    pullPolicy: IfNotPresent
+  mockErp:
+    repository: mock-erp
+    tag: "v2.0.2"
+    pullPolicy: IfNotPresent
+  streamlitUi:
+    repository: streamlit-ui
+    tag: "v2.0.2"
+    pullPolicy: IfNotPresent
+  postgres:
+    repository: postgres
+    tag: "16"
+    pullPolicy: IfNotPresent
+  qdrant:
+    repository: qdrant/qdrant
+    tag: "v1.17.1"
+    pullPolicy: IfNotPresent
+  redis:
+    repository: redis
+    tag: "7"
+    pullPolicy: IfNotPresent
+
+service:
+  agent:
+    type: ClusterIP
+    port: 8000
+    targetPort: 8000
+  mockErp:
+    type: ClusterIP
+    port: 8000
+    targetPort: 8000
+  streamlitUi:
+    type: NodePort
+    port: 8501
+    targetPort: 8501
+    nodePort: 30501
+  postgres:
+    type: ClusterIP
+    port: 5432
+    targetPort: 5432
+  qdrant:
+    type: ClusterIP
+    port: 6333
+    targetPort: 6333
+    grpcPort: 6334
+  redis:
+    type: ClusterIP
+    port: 6379
+    targetPort: 6379
+
+# Automatic container failure recovery & zero-downtime replacement settings
+selfHealing:
+  restartPolicy: Always
+  minReadySeconds: 10
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+
+# Basic built-in HorizontalPodAutoscaler (requires metrics-server)
+autoscaling:
+  enabled: true
+  agent:
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  mockErp:
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  streamlitUi:
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+
+resources:
+  agent:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "2Gi"
+  mockErp:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  streamlitUi:
+    requests:
+      cpu: "150m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  postgres:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+  qdrant:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+  redis:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "384Mi"
+
+# Non-secret environment variables rendered into ConfigMap
+env:
+  environment: "production"
+  postgresHost: "postgres"
+  postgresPort: "5432"
+  postgresDb: "invoice_auditor"
+  qdrantUrl: "http://qdrant:6333"
+  qdrantCollection: "invoices"
+  redisUrl: "redis://redis:6379/0"
+  erpBaseUrl: "http://mock-erp:8000"
+  erpUrl: "http://mock-erp:8000"
+  agentUrl: "http://agent:8000"
+  streamlitUrl: "http://streamlit-ui:8501"
+  awsRegionName: "us-east-1"
+  llmReasoningModel: "bedrock/amazon.nova-lite-v1:0"
+  llmTranslationModel: "bedrock/cohere.command-r-plus-v1:0"
+  llmRagModel: "bedrock/cohere.command-r-plus-v1:0"
+  llmFastModel: "bedrock/amazon.nova-lite-v1:0"
+  llmVisionModel: "bedrock/amazon.nova-lite-v1:0"
+  rerankModel: "bedrock/cohere.rerank-v3-5:0"
+  embeddingModel: "bedrock/cohere.embed-multilingual-v3"
+  embeddingDim: "1024"
+  llmRoutingStrategy: "latency-based-routing"
+  llmAllowedFails: "2"
+  llmCooldownSeconds: "60"
+  ollamaAutoSetup: "false"
+  pollIntervalSeconds: "3"
+  maxConcurrentInvoices: "2"
+  logLevel: "INFO"
+  logCollectorEnabled: "false"
+  metricsEnabled: "true"
+  mcpEnabled: "true"
+  mcpFallbackLocal: "true"
+  a2aEnabled: "true"
+  a2aValidationEnabled: "true"
+  a2aRagEnabled: "true"
+  a2aFallbackLocal: "true"
+  a2aServeAgents: "orchestrator,validation,rag"
+  a2aAuthMode: "hmac"
+  guardrailsEnabled: "true"
+  langfuseEnabled: "false"
+  langfuseBaseUrl: "https://us.cloud.langfuse.com"
+  langfuseEnvironment: "kubernetes"
+  langfuseCaptureContent: "masked"
+  dbPoolMin: "2"
+  dbPoolMax: "10"

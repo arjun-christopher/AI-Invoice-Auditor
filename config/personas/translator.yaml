@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Multilingual Invoice Translation Agent
-# Used by: agents/translation.py (_translate_page)
+# Used by: core_agents/translation.py (_translate_page)
 # =============================================================
 
 name: "Invoice Translation Agent"

@@ -1,371 +1,290 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 960" width="1480" height="960" role="img" aria-labelledby="arch-title arch-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 880" width="1440" height="880" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">AI Invoice Auditor — High-Level Architecture</title>
-  <desc id="arch-desc">High-level system architecture of the containerized AI Invoice Auditor showing the Streamlit UI, Agent service with 4 LangGraph subgraphs, Mock-ERP service, PostgreSQL, Qdrant, Redis, host volumes, configuration, and AWS Bedrock.</desc>
+  <desc id="arch-desc">Clean, complete high-level architecture of AI Invoice Auditor showing all 6 mandatory core containers, AWS Bedrock primary AI, 3 optional Compose profiles (Ollama, Prometheus, Grafana), optional cloud services (Langfuse Cloud, Lakera Guard v2, Email IMAP/Webhooks, External A2A/MCP), GitHub Actions CI/CD, and Kubernetes with free auto-scaling.</desc>
 
   <defs>
     <style>
       .font { font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
-      .title { font-size: 24px; font-weight: 800; fill: #0f172a; letter-spacing: -0.4px; }
-      .subtitle { font-size: 13px; font-weight: 500; fill: #475569; }
-      .zone-label { font-size: 11.5px; font-weight: 700; fill: #1d4ed8; letter-spacing: 0.7px; }
-      .card-title { font-size: 14.5px; font-weight: 750; fill: #0f172a; }
-      .card-sub { font-size: 11.5px; font-weight: 600; fill: #334155; }
-      .body { font-size: 11.5px; font-weight: 450; fill: #334155; }
-      .body-sm { font-size: 10.8px; font-weight: 450; fill: #334155; }
-      .sg-title { font-size: 12.2px; font-weight: 750; fill: #1e3a8a; }
-      .pill-text { font-size: 10.2px; font-weight: 700; }
-      .edge-label { font-size: 10.3px; font-weight: 650; fill: #1e293b; }
-      .edge-sub { font-size: 9.6px; font-weight: 500; fill: #475569; }
-      .legend-title { font-size: 11px; font-weight: 750; fill: #0f172a; letter-spacing: 0.4px; }
-      .legend-text { font-size: 10.5px; font-weight: 500; fill: #334155; }
+      .title { font-size: 23px; font-weight: 800; fill: #0f172a; letter-spacing: -0.4px; }
+      .sub { font-size: 12.2px; font-weight: 500; fill: #475569; }
+      .zone { font-size: 10.6px; font-weight: 750; letter-spacing: 0.5px; }
+      .ct { font-size: 13.5px; font-weight: 750; fill: #0f172a; }
+      .cs { font-size: 11px; font-weight: 500; fill: #475569; }
+      .tag { font-size: 9.8px; font-weight: 700; }
+      .pill { font-size: 8.8px; font-weight: 750; letter-spacing: 0.3px; }
+      .leg { font-size: 10.5px; font-weight: 600; fill: #334155; }
     </style>
 
-    <filter id="shadow" x="-4%" y="-6%" width="108%" height="114%">
-      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    <filter id="sh" x="-4%" y="-6%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.6" flood-color="#0f172a" flood-opacity="0.06"/>
     </filter>
 
-    <linearGradient id="agentHdr" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#eff6ff"/>
-      <stop offset="100%" stop-color="#dbeafe"/>
-    </linearGradient>
-
-    <linearGradient id="bedrockBg" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#fffbeb"/>
-      <stop offset="100%" stop-color="#fef3c7"/>
-    </linearGradient>
-
-    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb"/>
-    </marker>
-    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
-    </marker>
-    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
-    </marker>
-    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7c3aed"/>
-    </marker>
-    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
-    </marker>
-    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e11d48"/>
-    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/></marker>
+    <marker id="aa" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/></marker>
+    <marker id="ap" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#7c3aed"/></marker>
+    <marker id="at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488"/></marker>
   </defs>
 
-  <!-- Canvas Background -->
-  <rect x="0" y="0" width="1480" height="960" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1440" height="880" fill="#f8fafc"/>
 
-  <!-- ==================== HEADER ==================== -->
-  <text x="740" y="40" text-anchor="middle" class="font title">AI Invoice Auditor — High-Level Architecture</text>
-  <text x="740" y="61" text-anchor="middle" class="font subtitle">Containerized Multilingual Invoice Validation, Human-in-the-Loop (HITL) Review &amp; Hybrid SQL / RAG Platform</text>
+  <!-- ==================== HEADER + SIMPLE LEGEND ==================== -->
+  <text x="720" y="34" text-anchor="middle" class="font title">AI Invoice Auditor — High-Level Architecture</text>
+  <rect x="276" y="46" width="888" height="26" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="298" y="53" width="18" height="12" rx="3" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <line x1="324" y1="59" x2="352" y2="59" stroke="#2563eb" stroke-width="1.8" marker-end="url(#ab)"/>
+  <text x="360" y="63" class="font leg">Mandatory Core (Required to Run)</text>
+  <line x1="652" y1="51" x2="652" y2="67" stroke="#cbd5e1"/>
+  <rect x="674" y="53" width="18" height="12" rx="3" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 2"/>
+  <line x1="700" y1="59" x2="728" y2="59" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#aa)"/>
+  <text x="736" y="63" class="font leg">Optional / Fail-Open / Production Add-On (System Works Without It)</text>
 
-  <!-- ==================== TOP EXTERNAL LAYER ==================== -->
-  <!-- 1. Finance Auditor / User -->
-  <g filter="url(#shadow)">
-    <rect x="84" y="80" width="326" height="84" rx="12" fill="#ffffff" stroke="#93c5fd" stroke-width="1.6"/>
-    <rect x="84" y="80" width="326" height="6" rx="3" fill="#2563eb"/>
-    <text x="102" y="108" class="font card-title">Finance Auditor / User</text>
-    <text x="102" y="128" class="font body">Web Browser  ·  http://localhost:8501</text>
-    <text x="102" y="147" class="font body-sm">Upload invoices · Review &amp; sign off · Inspect · Ask Q&amp;A</text>
+  <!-- ==================== ROW 1: INPUTS & CLIENTS (y=88..148) ==================== -->
+  <g filter="url(#sh)">
+    <rect x="30" y="88" width="320" height="58" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
+    <text x="46" y="111" class="font ct">Auditor Browser &amp; API</text>
+    <rect x="266" y="98" width="72" height="16" rx="8" fill="#2563eb"/>
+    <text x="302" y="109" text-anchor="middle" class="font pill" fill="#ffffff">MANDATORY</text>
+    <text x="46" y="131" class="font cs">UI (:8501) · REST / SSE (:8000)</text>
   </g>
 
-  <!-- 2. Host Filesystem Volumes -->
-  <g filter="url(#shadow)">
-    <rect x="520" y="80" width="418" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
-    <rect x="520" y="80" width="418" height="6" rx="3" fill="#475569"/>
-    <text x="538" y="108" class="font card-title">Host Filesystem Volumes</text>
-    <rect x="862" y="92" width="60" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
-    <text x="892" y="105.5" text-anchor="middle" class="font pill-text" fill="#334155">Bind :rw</text>
-    <text x="538" y="128" class="font body">./data/  (incoming → processed | failed | metadata)</text>
-    <text x="538" y="147" class="font body-sm">./outputs/reports/&lt;invoice_id&gt;/  (vN.json &amp; vN.html)</text>
+  <g filter="url(#sh)">
+    <rect x="372" y="88" width="328" height="58" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
+    <text x="388" y="111" class="font ct">Host Files &amp; Config</text>
+    <rect x="616" y="98" width="72" height="16" rx="8" fill="#2563eb"/>
+    <text x="652" y="109" text-anchor="middle" class="font pill" fill="#ffffff">MANDATORY</text>
+    <text x="388" y="131" class="font cs">./data · ./outputs/reports · ./config · ./prompts</text>
   </g>
 
-  <!-- 3. Config & Personas -->
-  <g filter="url(#shadow)">
-    <rect x="962" y="80" width="418" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"/>
-    <rect x="962" y="80" width="418" height="6" rx="3" fill="#475569"/>
-    <text x="980" y="108" class="font card-title">Configuration &amp; AI Governance</text>
-    <rect x="1304" y="92" width="60" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
-    <text x="1334" y="105.5" text-anchor="middle" class="font pill-text" fill="#334155">Bind :ro</text>
-    <text x="980" y="128" class="font body">config/rules.yaml · config/pipeline.yaml</text>
-    <text x="980" y="147" class="font body-sm">11 Specialist YAML Personas · Jinja2 prompts/*.md</text>
+  <g filter="url(#sh)">
+    <rect x="722" y="88" width="332" height="58" rx="10" fill="#fffdf7" stroke="#d97706" stroke-width="1.7" stroke-dasharray="6 4"/>
+    <text x="738" y="111" class="font ct">Email Ingestion</text>
+    <rect x="978" y="98" width="64" height="16" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="1010" y="109" text-anchor="middle" class="font pill" fill="#92400e">OPTIONAL</text>
+    <text x="738" y="131" class="font cs">Multi-Account IMAP &amp; HMAC Webhooks</text>
   </g>
 
-  <!-- ==================== DOCKER NETWORK FRAME ==================== -->
-  <rect x="28" y="212" width="1424" height="588" rx="16" fill="#f1f5f9" fill-opacity="0.65" stroke="#93c5fd" stroke-width="1.8" stroke-dasharray="8 5"/>
-  <rect x="46" y="200" width="442" height="24" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2"/>
-  <text x="267" y="216" text-anchor="middle" class="font zone-label">DOCKER COMPOSE BRIDGE NETWORK: audit-net  (6 Services · Non-Root)</text>
-
-  <!-- ==================== LEFT COLUMN: UI, ERP, POSTGRES ==================== -->
-  <!-- streamlit-ui -->
-  <g filter="url(#shadow)">
-    <rect x="84" y="242" width="326" height="148" rx="12" fill="#ffffff" stroke="#3b82f6" stroke-width="1.7"/>
-    <rect x="84" y="242" width="326" height="36" rx="12" fill="#eff6ff"/>
-    <rect x="84" y="266" width="326" height="12" fill="#eff6ff"/>
-    <line x1="84" y1="278" x2="410" y2="278" stroke="#dbeafe" stroke-width="1"/>
-    <text x="100" y="265" class="font card-title">streamlit-ui</text>
-    <rect x="286" y="250" width="110" height="20" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
-    <text x="341" y="263.5" text-anchor="middle" class="font pill-text" fill="#1e3a8a">v2.0.2 · :8501</text>
-
-    <text x="100" y="299" class="font body">• Dashboard — 2×3 KPI grid &amp; 50 MB upload</text>
-    <text x="100" y="318" class="font body">• Review Queue — HITL sign-off &amp; edits</text>
-    <text x="100" y="337" class="font body">• Documents — Reports → Doc &amp; Data → Trail</text>
-    <text x="100" y="356" class="font body">• Audit Assistant — Q&amp;A chat &amp; reindex</text>
-    <text x="100" y="376" class="font edge-sub">Stateless · Strict read (PG) vs. write (Agent API) split</text>
+  <g filter="url(#sh)">
+    <rect x="1076" y="88" width="334" height="58" rx="10" fill="#fcfaff" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="6 4"/>
+    <text x="1092" y="111" class="font ct">External A2A / MCP Clients</text>
+    <rect x="1334" y="98" width="64" height="16" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1"/>
+    <text x="1366" y="109" text-anchor="middle" class="font pill" fill="#5b21b6">OPTIONAL</text>
+    <text x="1092" y="131" class="font cs">HMAC / JWT · Agent Cards · Push Webhooks</text>
   </g>
 
-  <!-- mock-erp -->
-  <g filter="url(#shadow)">
-    <rect x="84" y="452" width="326" height="132" rx="12" fill="#ffffff" stroke="#0d9488" stroke-width="1.7"/>
-    <rect x="84" y="452" width="326" height="36" rx="12" fill="#f0fdfa"/>
-    <rect x="84" y="476" width="326" height="12" fill="#f0fdfa"/>
-    <line x1="84" y1="488" x2="410" y2="488" stroke="#ccfbf1" stroke-width="1"/>
-    <text x="100" y="475" class="font card-title">mock-erp</text>
-    <rect x="258" y="460" width="138" height="20" rx="10" fill="#ccfbf1" stroke="#5eead4"/>
-    <text x="327" y="473.5" text-anchor="middle" class="font pill-text" fill="#115e59">v2.0.2 · :8001→8000</text>
+  <!-- ==================== ROW 2: DOCKER COMPOSE STACK (y=176..584) ==================== -->
+  <rect x="20" y="176" width="1400" height="404" rx="16" fill="#f1f5f9" fill-opacity="0.55" stroke="#94a3b8" stroke-width="1.3"/>
+  <rect x="38" y="165" width="388" height="22" rx="11" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1"/>
+  <text x="232" y="179.5" text-anchor="middle" class="font zone" fill="#0f172a">DOCKER COMPOSE STACK  (compose.yaml · audit-net)</text>
 
-    <text x="100" y="509" class="font card-sub">Read-Only ERP Master Data Microservice</text>
-    <text x="100" y="529" class="font body">• GET /po/{no} · /vendor/{id} · /sku/{code}</text>
-    <text x="100" y="548" class="font body">• Enforces strict HTTP service boundary</text>
-    <text x="100" y="568" class="font edge-sub">Agent has zero DB grants on erp.* schema</text>
+  <!-- LEFT: MANDATORY CORE 6 (x=34..1032, y=198..566) -->
+  <rect x="34" y="198" width="998" height="368" rx="14" fill="#eff6ff" fill-opacity="0.5" stroke="#2563eb" stroke-width="2"/>
+  <rect x="50" y="188" width="286" height="20" rx="10" fill="#2563eb"/>
+  <text x="193" y="201.5" text-anchor="middle" class="font pill" fill="#ffffff">MANDATORY CORE 6 CONTAINERS (NON-ROOT)</text>
+
+  <!-- 1. streamlit-ui -->
+  <g filter="url(#sh)">
+    <rect x="52" y="218" width="464" height="62" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.7"/>
+    <text x="68" y="241" class="font ct">1. streamlit-ui</text>
+    <rect x="184" y="229" width="118" height="16" rx="8" fill="#dbeafe"/>
+    <text x="243" y="240" text-anchor="middle" class="font tag" fill="#1e40af">streamlit-ui:v2.0.2</text>
+    <text x="500" y="241" text-anchor="end" class="font cs">:8501</text>
+    <text x="68" y="263" class="font cs">Dashboard · HITL Review · Documents · Audit Assistant (SSE)</text>
   </g>
 
-  <!-- postgres:16 -->
-  <g filter="url(#shadow)">
-    <rect x="84" y="646" width="326" height="136" rx="12" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
-    <rect x="84" y="646" width="326" height="36" rx="12" fill="#ecfdf5"/>
-    <rect x="84" y="670" width="326" height="12" fill="#ecfdf5"/>
-    <line x1="84" y1="682" x2="410" y2="682" stroke="#a7f3d0" stroke-width="1"/>
-    <text x="100" y="669" class="font card-title">postgres:16</text>
-    <rect x="272" y="654" width="124" height="20" rx="10" fill="#d1fae5" stroke="#6ee7b7"/>
-    <text x="334" y="667.5" text-anchor="middle" class="font pill-text" fill="#065f46">pgdata · :5432</text>
-
-    <text x="100" y="702" class="font card-sub">Durable System of Record (3 Schemas)</text>
-    <text x="100" y="721" class="font body">• audit.* — invoices, reports, append-only log</text>
-    <text x="100" y="740" class="font body">• agent.* — LangGraph HITL checkpoints</text>
-    <text x="100" y="759" class="font body">• erp.*   — POs, vendors, SKUs (seeded)</text>
-    <text x="100" y="775" class="font edge-sub">3 least-privilege roles: agent_app · erp_service · audit_reader</text>
+  <!-- 2. mock-erp -->
+  <g filter="url(#sh)">
+    <rect x="546" y="218" width="468" height="62" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.7"/>
+    <text x="562" y="241" class="font ct">2. mock-erp</text>
+    <rect x="662" y="229" width="106" height="16" rx="8" fill="#ccfbf1"/>
+    <text x="715" y="240" text-anchor="middle" class="font tag" fill="#115e59">mock-erp:v2.0.2</text>
+    <text x="998" y="241" text-anchor="end" class="font cs">:8001 → :8000</text>
+    <text x="562" y="263" class="font cs">Read-Only ERP HTTP API (/po · /vendor · /sku · /metrics)</text>
   </g>
 
-  <!-- ==================== CORE ENGINE: AGENT ==================== -->
-  <g filter="url(#shadow)">
-    <rect x="520" y="242" width="860" height="342" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
-    <rect x="520" y="242" width="860" height="44" rx="14" fill="url(#agentHdr)"/>
-    <rect x="520" y="272" width="860" height="14" fill="url(#agentHdr)"/>
-    <line x1="520" y1="286" x2="1380" y2="286" stroke="#bfdbfe" stroke-width="1.2"/>
+  <!-- 3. agent (Clean Hero Card) -->
+  <g filter="url(#sh)">
+    <rect x="52" y="302" width="962" height="130" rx="12" fill="#ffffff" stroke="#1d4ed8" stroke-width="2"/>
+    <rect x="52" y="302" width="962" height="32" rx="12" fill="#dbeafe"/>
+    <rect x="52" y="324" width="962" height="10" fill="#dbeafe"/>
+    <text x="68" y="323" class="font ct" fill="#1e3a8a">3. agent — Core AI Engine</text>
+    <rect x="260" y="310" width="88" height="16" rx="8" fill="#1e40af"/>
+    <text x="304" y="321" text-anchor="middle" class="font tag" fill="#ffffff">agent:v2.3.1</text>
+    <text x="998" y="323" text-anchor="end" class="font cs" fill="#1e3a8a">:8000 · FastAPI · LiteLLM · Built-In RAI Guardrails · /metrics</text>
 
-    <text x="538" y="269" class="font card-title">agent — Core Orchestration Engine</text>
-    <rect x="810" y="254" width="108" height="20" rx="10" fill="#2563eb"/>
-    <text x="864" y="267.5" text-anchor="middle" class="font pill-text" fill="#ffffff">v2.1.0 · :8000</text>
-    <text x="932" y="268" class="font body-sm">FastAPI (16 Routes) · FolderMonitor (3s poll) · LiteLLM Router</text>
+    <!-- 4 compact horizontal capability pills inside agent -->
+    <rect x="68" y="348" width="224" height="68" rx="9" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
+    <text x="180" y="372" text-anchor="middle" class="font ct" fill="#1e3a8a">LangGraph</text>
+    <text x="180" y="391" text-anchor="middle" class="font cs">4 Subgraphs · HITL</text>
+    <text x="180" y="406" text-anchor="middle" class="font cs">Ingestion &amp; Indexing</text>
 
-    <!-- Subgraph 1: Ingestion -->
-    <rect x="538" y="302" width="252" height="144" rx="10" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.3"/>
-    <text x="552" y="324" class="font sg-title">1. Ingestion Subgraph</text>
-    <line x1="552" y1="332" x2="776" y2="332" stroke="#dbeafe" stroke-width="1"/>
-    <text x="552" y="351" class="font body-sm">• BLAKE3 checksum &amp; dedup</text>
-    <text x="552" y="370" class="font body-sm">• Link email metadata (.json)</text>
-    <text x="552" y="389" class="font body-sm">• Extract: pdfplumber / DOCX / OCR</text>
-    <text x="552" y="408" class="font body-sm">• Language detect &amp; translate</text>
-    <text x="552" y="427" class="font body-sm">• Structured parse (Decimal) &amp; archive</text>
+    <rect x="304" y="348" width="224" height="68" rx="9" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.3"/>
+    <text x="416" y="372" text-anchor="middle" class="font ct" fill="#5b21b6">Google ADK + A2A v1.0</text>
+    <text x="416" y="391" text-anchor="middle" class="font cs">Validation &amp; RAG Agents</text>
+    <text x="416" y="406" text-anchor="middle" class="font cs">/a2a/v1/* · Reflection SSE</text>
 
-    <!-- Arrow SG1 -> SG2 -->
-    <line x1="790" y1="374" x2="814" y2="374" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="540" y="348" width="224" height="68" rx="9" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.3"/>
+    <text x="652" y="372" text-anchor="middle" class="font ct" fill="#115e59">FastMCP Plane</text>
+    <text x="652" y="391" text-anchor="middle" class="font cs">/mcp/v1/* (29 Tools)</text>
+    <text x="652" y="406" text-anchor="middle" class="font cs">4 Resources · 22 Prompts</text>
 
-    <!-- Subgraph 2: Validation + HITL -->
-    <rect x="816" y="302" width="284" height="144" rx="10" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.3"/>
-    <text x="830" y="324" class="font sg-title">2. Validation &amp; HITL Subgraph</text>
-    <line x1="830" y1="332" x2="1086" y2="332" stroke="#dbeafe" stroke-width="1"/>
-    <text x="830" y="351" class="font body-sm">• Overlay append-only human edits</text>
-    <text x="830" y="370" class="font body-sm">• Data checks (rules.yaml + LLM)</text>
-    <text x="830" y="389" class="font body-sm">• ERP checks (mock-erp + LLM)</text>
-    <text x="830" y="408" class="font body-sm">• JSON, HTML5 &amp; PDF 1.4 reports</text>
-    <text x="830" y="427" class="font body-sm">• HITL interrupt() · max 3 review loops</text>
-
-    <!-- Arrow SG2 -> SG3 -->
-    <line x1="1100" y1="374" x2="1124" y2="374" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
-
-    <!-- Subgraph 3: Indexing -->
-    <rect x="1126" y="302" width="236" height="144" rx="10" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.3"/>
-    <text x="1140" y="324" class="font sg-title">3. Indexing Subgraph</text>
-    <line x1="1140" y1="332" x2="1348" y2="332" stroke="#dbeafe" stroke-width="1"/>
-    <text x="1140" y="351" class="font body-sm">• Runs after final human decision</text>
-    <text x="1140" y="370" class="font body-sm">• Contextual invoice &amp; report docs</text>
-    <text x="1140" y="389" class="font body-sm">• Dense (1024-d) + BM25 sparse</text>
-    <text x="1140" y="408" class="font body-sm">• Deterministic uuid5 Qdrant upsert</text>
-    <text x="1140" y="427" class="font body-sm">• Bump Redis cache generation</text>
-
-    <!-- Subgraph 4: Query / Audit Assistant -->
-    <rect x="538" y="464" width="824" height="102" rx="10" fill="#f8fbff" stroke="#bfdbfe" stroke-width="1.3"/>
-    <text x="552" y="486" class="font sg-title">4. Query / Audit Assistant Subgraph  (POST /query)</text>
-    <line x1="552" y1="494" x2="1348" y2="494" stroke="#dbeafe" stroke-width="1"/>
-
-    <!-- Internal Q&A Flow Pills -->
-    <rect x="552" y="506" width="166" height="46" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
-    <text x="635" y="525" text-anchor="middle" class="font card-sub">Assistant / Cache</text>
-    <text x="635" y="542" text-anchor="middle" class="font edge-sub">Built-in help · Redis hit</text>
-
-    <line x1="718" y1="529" x2="740" y2="529" stroke="#2563eb" stroke-width="1.7" marker-end="url(#arrow-blue)"/>
-
-    <rect x="742" y="506" width="126" height="46" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
-    <text x="805" y="525" text-anchor="middle" class="font card-sub">Query Router</text>
-    <text x="805" y="542" text-anchor="middle" class="font edge-sub">Regex + LLM</text>
-
-    <line x1="868" y1="529" x2="890" y2="529" stroke="#2563eb" stroke-width="1.7" marker-end="url(#arrow-blue)"/>
-
-    <rect x="892" y="506" width="196" height="46" rx="8" fill="#ffffff" stroke="#059669" stroke-width="1.2"/>
-    <text x="990" y="525" text-anchor="middle" class="font card-sub">Guarded Text-to-SQL</text>
-    <text x="990" y="542" text-anchor="middle" class="font edge-sub">RO audit_reader · LIMIT 200</text>
-
-    <rect x="1096" y="518" width="28" height="22" rx="11" fill="#e2e8f0"/>
-    <text x="1110" y="532.5" text-anchor="middle" class="font pill-text" fill="#334155">OR</text>
-
-    <rect x="1132" y="506" width="216" height="46" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.2"/>
-    <text x="1240" y="525" text-anchor="middle" class="font card-sub">Hybrid RAG + RAGAS Triad</text>
-    <text x="1240" y="542" text-anchor="middle" class="font edge-sub">Dense+BM25 RRF · Rerank · Rewrite</text>
+    <rect x="776" y="348" width="222" height="68" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="887" y="372" text-anchor="middle" class="font ct" fill="#92400e">Reports &amp; Monitors</text>
+    <text x="887" y="391" text-anchor="middle" class="font cs">JSON · HTML · PDF · CSV</text>
+    <text x="887" y="406" text-anchor="middle" class="font cs">Folder &amp; [OPT] Email</text>
   </g>
 
-  <!-- ==================== BOTTOM DATA STORES: QDRANT & REDIS ==================== -->
-  <!-- qdrant -->
-  <g filter="url(#shadow)">
-    <rect x="520" y="646" width="418" height="136" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.8"/>
-    <rect x="520" y="646" width="418" height="36" rx="12" fill="#f5f3ff"/>
-    <rect x="520" y="670" width="418" height="12" fill="#f5f3ff"/>
-    <line x1="520" y1="682" x2="938" y2="682" stroke="#ddd6fe" stroke-width="1"/>
-    <text x="538" y="669" class="font card-title">qdrant:v1.17.1</text>
-    <rect x="768" y="654" width="154" height="20" rx="10" fill="#ede9fe" stroke="#c4b5fd"/>
-    <text x="845" y="667.5" text-anchor="middle" class="font pill-text" fill="#5b21b6">qdrant_data · :6333</text>
-
-    <text x="538" y="702" class="font card-sub">Derived Hybrid Vector Index (Rebuildable)</text>
-    <text x="538" y="722" class="font body">• Dense 1024-d Cosine + Sparse BM25/IDF (RRF)</text>
-    <text x="538" y="741" class="font body">• 10 keyword payload indexes for filtered search</text>
-    <text x="538" y="763" class="font edge-sub">Rebuilt from PostgreSQL via POST /admin/reindex (zero re-OCR)</text>
+  <!-- 4, 5, 6: Data Stores Row -->
+  <g filter="url(#sh)">
+    <rect x="52" y="468" width="310" height="78" rx="10" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
+    <text x="68" y="492" class="font ct">4. postgres</text>
+    <rect x="160" y="480" width="80" height="16" rx="8" fill="#d1fae5"/>
+    <text x="200" y="491" text-anchor="middle" class="font tag" fill="#065f46">postgres:16</text>
+    <text x="346" y="492" text-anchor="end" class="font cs">:5432</text>
+    <text x="68" y="514" class="font cs">Durable System of Record (pgdata)</text>
+    <text x="68" y="532" class="font cs">audit.* · agent.* · erp.* (3 Roles)</text>
   </g>
 
-  <!-- redis -->
-  <g filter="url(#shadow)">
-    <rect x="962" y="646" width="418" height="136" rx="12" fill="#ffffff" stroke="#e11d48" stroke-width="1.8"/>
-    <rect x="962" y="646" width="418" height="36" rx="12" fill="#fff1f2"/>
-    <rect x="962" y="670" width="418" height="12" fill="#fff1f2"/>
-    <line x1="962" y1="682" x2="1380" y2="682" stroke="#fecdd3" stroke-width="1"/>
-    <text x="980" y="669" class="font card-title">redis:7</text>
-    <rect x="1220" y="654" width="144" height="20" rx="10" fill="#ffe4e6" stroke="#fda4af"/>
-    <text x="1292" y="667.5" text-anchor="middle" class="font pill-text" fill="#9f1239">No Volume · :6379</text>
-
-    <text x="980" y="702" class="font card-sub">Ephemeral Cache (256 MB allkeys-lru)</text>
-    <text x="980" y="722" class="font body">• Q&amp;A answer cache (rag:answer:&lt;sha256&gt;)</text>
-    <text x="980" y="741" class="font body">• RAG LLM prompt cache (llm:&lt;sha256&gt;, TTL)</text>
-    <text x="980" y="763" class="font edge-sub">Generation counter (rag:generation) invalidates stale cache</text>
+  <g filter="url(#sh)">
+    <rect x="378" y="468" width="310" height="78" rx="10" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
+    <text x="394" y="492" class="font ct">5. qdrant</text>
+    <rect x="470" y="480" width="128" height="16" rx="8" fill="#d1fae5"/>
+    <text x="534" y="491" text-anchor="middle" class="font tag" fill="#065f46">qdrant/qdrant:v1.17.1</text>
+    <text x="672" y="492" text-anchor="end" class="font cs">:6333</text>
+    <text x="394" y="514" class="font cs">Hybrid Vector Store (qdrant_data)</text>
+    <text x="394" y="532" class="font cs">Dense + BM25 RRF · Rebuildable</text>
   </g>
 
-  <!-- ==================== BOTTOM EXTERNAL ROW: LEGEND + AWS BEDROCK ==================== -->
-  <!-- Legend -->
-  <g filter="url(#shadow)">
-    <rect x="28" y="832" width="584" height="104" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
-    <text x="46" y="855" class="font legend-title">LEGEND — STORAGE TIERS &amp; CONNECTIONS</text>
-    <line x1="46" y1="863" x2="594" y2="863" stroke="#e2e8f0" stroke-width="1"/>
-
-    <!-- Row 1: Storage colors -->
-    <rect x="46" y="874" width="12" height="12" rx="3" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
-    <text x="64" y="884" class="font legend-text">Durable (pgdata)</text>
-
-    <rect x="176" y="874" width="12" height="12" rx="3" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
-    <text x="194" y="884" class="font legend-text">Derived (qdrant_data)</text>
-
-    <rect x="330" y="874" width="12" height="12" rx="3" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5"/>
-    <text x="348" y="884" class="font legend-text">Ephemeral (no vol)</text>
-
-    <rect x="466" y="874" width="12" height="12" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
-    <text x="484" y="884" class="font legend-text">External Cloud AI</text>
-
-    <!-- Row 2: Connector styles -->
-    <line x1="46" y1="911" x2="72" y2="911" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
-    <text x="80" y="915" class="font legend-text">HTTP / REST API</text>
-
-    <line x1="194" y1="911" x2="220" y2="911" stroke="#059669" stroke-width="2" marker-end="url(#arrow-green)"/>
-    <text x="228" y="915" class="font legend-text">SQL (R/W or RO)</text>
-
-    <line x1="340" y1="911" x2="366" y2="911" stroke="#475569" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arrow-slate)"/>
-    <text x="374" y="915" class="font legend-text">Volume / Mount</text>
-
-    <line x1="478" y1="911" x2="504" y2="911" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
-    <text x="512" y="915" class="font legend-text">HTTPS Bedrock</text>
+  <g filter="url(#sh)">
+    <rect x="704" y="468" width="310" height="78" rx="10" fill="#ffffff" stroke="#059669" stroke-width="1.8"/>
+    <text x="720" y="492" class="font ct">6. redis</text>
+    <rect x="786" y="480" width="60" height="16" rx="8" fill="#d1fae5"/>
+    <text x="816" y="491" text-anchor="middle" class="font tag" fill="#065f46">redis:7</text>
+    <text x="998" y="492" text-anchor="end" class="font cs">:6379</text>
+    <text x="720" y="514" class="font cs">Ephemeral 256MB LRU (No Volume)</text>
+    <text x="720" y="532" class="font cs">Translation · Q&amp;A · Guardrail Cache</text>
   </g>
 
-  <!-- AWS Bedrock -->
-  <g filter="url(#shadow)">
-    <rect x="640" y="832" width="812" height="104" rx="12" fill="url(#bedrockBg)" stroke="#d97706" stroke-width="1.8"/>
-    <text x="660" y="859" class="font card-title">AWS Bedrock — External Cloud AI Services</text>
-    <rect x="1090" y="843" width="290" height="22" rx="11" fill="#ffffff" stroke="#f59e0b"/>
-    <text x="1235" y="857.5" text-anchor="middle" class="font pill-text" fill="#92400e">LiteLLM Router · Task Tiers · Failover &amp; Cooldown</text>
-    <line x1="660" y1="872" x2="1432" y2="872" stroke="#fde68a" stroke-width="1.2"/>
-    <text x="660" y="894" class="font body">• Chat / Reasoning / Translate / RAG:  Claude Haiku 4.5  ·  Cohere Command R+  ·  Amazon Nova 2 Lite</text>
-    <text x="660" y="916" class="font body">• Embeddings &amp; Reranking:  Cohere Embed v3 (1024-d)  ·  Titan Embed v1 (RAGAS Eval)  ·  Cohere Rerank 3.5</text>
+  <!-- RIGHT: OPTIONAL COMPOSE PROFILES (x=1052..1404, y=198..566) -->
+  <rect x="1052" y="198" width="352" height="368" rx="14" fill="#fffbeb" fill-opacity="0.45" stroke="#d97706" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <rect x="1068" y="188" width="268" height="20" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="1202" y="201.5" text-anchor="middle" class="font pill" fill="#92400e">OPTIONAL COMPOSE PROFILES (3 IMAGES)</text>
+
+  <g filter="url(#sh)">
+    <rect x="1068" y="220" width="320" height="72" rx="10" fill="#ffffff" stroke="#d97706" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="1084" y="242" class="font ct">7. ollama</text>
+    <rect x="1162" y="230" width="132" height="16" rx="8" fill="#fef3c7"/>
+    <text x="1228" y="241" text-anchor="middle" class="font tag" fill="#92400e">ollama/ollama:0.40.22</text>
+    <text x="1372" y="242" text-anchor="end" class="font cs">:11434</text>
+    <text x="1084" y="264" class="font cs">--profile ollama · Local AI Fallback</text>
+    <text x="1084" y="280" class="font cs">Offline / standalone when AWS unset</text>
   </g>
 
-  <!-- ==================== ORTHOGONAL CONNECTORS (ZERO CROSSINGS) ==================== -->
-
-  <!-- 1. User -> streamlit-ui -->
-  <line x1="247" y1="164" x2="247" y2="239" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
-  <rect x="200" y="176" width="94" height="19" rx="9" fill="#ffffff" stroke="#bfdbfe"/>
-  <text x="247" y="189" text-anchor="middle" class="font edge-label">HTTP :8501</text>
-
-  <!-- 2. Host Volumes <-> agent -->
-  <line x1="729" y1="167" x2="729" y2="239" stroke="#475569" stroke-width="2" stroke-dasharray="5 3" marker-start="url(#arrow-slate)" marker-end="url(#arrow-slate)"/>
-  <rect x="652" y="176" width="154" height="19" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
-  <text x="729" y="189" text-anchor="middle" class="font edge-label">Bind :rw (data &amp; reports)</text>
-
-  <!-- 3. Config -> agent -->
-  <line x1="1171" y1="164" x2="1171" y2="239" stroke="#475569" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-slate)"/>
-  <rect x="1088" y="176" width="166" height="19" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
-  <text x="1171" y="189" text-anchor="middle" class="font edge-label">Bind :ro (rules &amp; personas)</text>
-
-  <!-- 4. streamlit-ui -> agent (HTTP API) -->
-  <line x1="410" y1="316" x2="517" y2="316" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
-  <rect x="419" y="294" width="92" height="32" rx="7" fill="#ffffff" stroke="#bfdbfe"/>
-  <text x="465" y="307.5" text-anchor="middle" class="font edge-label">HTTP API</text>
-  <text x="465" y="320" text-anchor="middle" class="font edge-sub">HITL · PDF · Q&amp;A</text>
-
-  <!-- 5. agent -> mock-erp (HTTP only) -->
-  <line x1="520" y1="518" x2="413" y2="518" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
-  <rect x="419" y="496" width="92" height="32" rx="7" fill="#ffffff" stroke="#99f6e4"/>
-  <text x="465" y="509.5" text-anchor="middle" class="font edge-label">HTTP Only</text>
-  <text x="465" y="522" text-anchor="middle" class="font edge-sub">/po /vendor /sku</text>
-
-  <!-- 6. mock-erp -> postgres (RO SQL erp_service) -->
-  <line x1="247" y1="584" x2="247" y2="643" stroke="#059669" stroke-width="2" marker-end="url(#arrow-green)"/>
-  <rect x="180" y="603" width="134" height="20" rx="9" fill="#ffffff" stroke="#a7f3d0"/>
-  <text x="247" y="616.5" text-anchor="middle" class="font edge-label">RO SQL (erp_service)</text>
-
-  <!-- 7. streamlit-ui -> postgres (outer-left gutter, RO SQL audit_reader) -->
-  <polyline points="84,316 56,316 56,714 81,714" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-green)"/>
-  <g transform="translate(56, 515) rotate(-90)">
-    <rect x="-86" y="-10" width="172" height="20" rx="9" fill="#ffffff" stroke="#a7f3d0"/>
-    <text x="0" y="3.5" text-anchor="middle" class="font edge-label">RO SQL (audit_reader · audit.*)</text>
+  <g filter="url(#sh)">
+    <rect x="1068" y="306" width="320" height="72" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="1084" y="328" class="font ct">8. prometheus</text>
+    <rect x="1192" y="316" width="138" height="16" rx="8" fill="#ede9fe"/>
+    <text x="1261" y="327" text-anchor="middle" class="font tag" fill="#5b21b6">prom/prometheus:v3.17.0</text>
+    <text x="1372" y="328" text-anchor="end" class="font cs">:9090</text>
+    <text x="1084" y="350" class="font cs">--profile observability · /metrics Scraper</text>
+    <text x="1084" y="366" class="font cs">6 SLO Alert Rules</text>
   </g>
 
-  <!-- 8. agent -> postgres (clean step through center corridor, zero crossings) -->
-  <polyline points="552,584 552,614 465,614 465,714 413,714" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-green)"/>
-  <rect x="421" y="655" width="88" height="32" rx="7" fill="#ffffff" stroke="#a7f3d0"/>
-  <text x="465" y="668.5" text-anchor="middle" class="font edge-label">R/W + RO SQL</text>
-  <text x="465" y="681" text-anchor="middle" class="font edge-sub">audit.* · agent.*</text>
-
-  <!-- 9. agent -> qdrant -->
-  <line x1="729" y1="587" x2="729" y2="643" stroke="#7c3aed" stroke-width="2" marker-start="url(#arrow-purple)" marker-end="url(#arrow-purple)"/>
-  <rect x="652" y="603" width="154" height="20" rx="9" fill="#ffffff" stroke="#ddd6fe"/>
-  <text x="729" y="616.5" text-anchor="middle" class="font edge-label">Hybrid Upsert &amp; Search</text>
-
-  <!-- 10. agent -> redis -->
-  <line x1="1171" y1="587" x2="1171" y2="643" stroke="#e11d48" stroke-width="2" marker-start="url(#arrow-rose)" marker-end="url(#arrow-rose)"/>
-  <rect x="1102" y="603" width="138" height="20" rx="9" fill="#ffffff" stroke="#fecdd3"/>
-  <text x="1171" y="616.5" text-anchor="middle" class="font edge-label">Cache &amp; Gen Counter</text>
-
-  <!-- 11. agent -> AWS Bedrock (outer-right gutter, zero crossings) -->
-  <polyline points="1380,412 1416,412 1416,829" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-  <g transform="translate(1416, 616) rotate(90)">
-    <rect x="-98" y="-10" width="196" height="20" rx="9" fill="#ffffff" stroke="#fcd34d"/>
-    <text x="0" y="3.5" text-anchor="middle" class="font edge-label">HTTPS · LiteLLM (Chat · Embed · Rerank)</text>
+  <g filter="url(#sh)">
+    <rect x="1068" y="392" width="320" height="72" rx="10" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="1084" y="414" class="font ct">9. grafana</text>
+    <rect x="1172" y="402" width="136" height="16" rx="8" fill="#ede9fe"/>
+    <text x="1240" y="413" text-anchor="middle" class="font tag" fill="#5b21b6">grafana/grafana:13.3.3</text>
+    <text x="1372" y="414" text-anchor="end" class="font cs">:3000</text>
+    <text x="1084" y="436" class="font cs">--profile observability · Live UI</text>
+    <text x="1084" y="452" class="font cs">Auto-Provisioned 22-Panel Dashboard</text>
   </g>
+
+  <g filter="url(#sh)">
+    <rect x="1068" y="478" width="320" height="72" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="1084" y="500" class="font ct">Host Log Collector</text>
+    <rect x="1312" y="488" width="64" height="16" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+    <text x="1344" y="499" text-anchor="middle" class="font pill" fill="#334155">OPTIONAL</text>
+    <text x="1084" y="522" class="font cs">docker.sock:ro → ./logs/* (11 folders)</text>
+    <text x="1084" y="538" class="font cs">Compose only · Disabled in Kubernetes</text>
+  </g>
+
+  <!-- ==================== ROW 3: EXTERNAL CLOUD SERVICES (y=612..682) ==================== -->
+  <g filter="url(#sh)">
+    <rect x="30" y="612" width="446" height="68" rx="11" fill="#ffffff" stroke="#059669" stroke-width="2"/>
+    <text x="48" y="637" class="font ct">AWS Bedrock — Primary Cloud AI</text>
+    <rect x="378" y="624" width="84" height="16" rx="8" fill="#059669"/>
+    <text x="420" y="635" text-anchor="middle" class="font pill" fill="#ffffff">PRIMARY AI</text>
+    <text x="48" y="661" class="font cs">Haiku 4.5 · Command R+ · Nova Lite · Embed v3 (or use Local Ollama)</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="498" y="612" width="446" height="68" rx="11" fill="#fcfaff" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="6 4"/>
+    <text x="516" y="637" class="font ct">Langfuse Cloud — AI Observability</text>
+    <rect x="862" y="624" width="68" height="16" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1"/>
+    <text x="896" y="635" text-anchor="middle" class="font pill" fill="#5b21b6">OPTIONAL</text>
+    <text x="516" y="661" class="font cs">Fail-Open OTel Traces · Token/USD Cost · RAGAS &amp; HITL Scores</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="966" y="612" width="444" height="68" rx="11" fill="#fffdf7" stroke="#d97706" stroke-width="1.7" stroke-dasharray="6 4"/>
+    <text x="984" y="637" class="font ct">Lakera Guard v2 — Cloud RAI Perimeter</text>
+    <rect x="1328" y="624" width="68" height="16" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="1362" y="635" text-anchor="middle" class="font pill" fill="#92400e">OPTIONAL</text>
+    <text x="984" y="661" class="font cs">Prompt-Injection &amp; Moderation API (Falls Back to Built-In RAI)</text>
+  </g>
+
+  <!-- ==================== ROW 4: CI/CD & KUBERNETES PLATFORM (y=712..848) ==================== -->
+  <g filter="url(#sh)">
+    <rect x="30" y="712" width="676" height="136" rx="13" fill="#ffffff" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="6 4"/>
+    <rect x="30" y="712" width="676" height="32" rx="13" fill="#f0fdfa"/>
+    <rect x="30" y="734" width="676" height="10" fill="#f0fdfa"/>
+    <text x="48" y="733" class="font ct" fill="#115e59">GitHub Actions CI/CD (.github/workflows/cicd.yml)</text>
+    <rect x="572" y="720" width="120" height="16" rx="8" fill="#ccfbf1" stroke="#0d9488" stroke-width="1"/>
+    <text x="632" y="731" text-anchor="middle" class="font pill" fill="#115e59">OPTIONAL · DEVSECOPS</text>
+    <text x="48" y="766" class="font cs"><tspan font-weight="700" fill="#0f172a">Pipeline Config:</tspan> .github/workflows/cicd.yml → <tspan font-weight="700">scripts/ci.sh</tspan> (12 Jobs · 6 Stages)</text>
+    <text x="48" y="790" class="font cs"><tspan font-weight="700" fill="#0f172a">Stages 1–3:</tspan> Lint &amp; Helm → Unit (&gt;=60% JUnit/Cobertura) / Semgrep / Trivy SARIF / Locust ∥ BuildKit + SBOM</text>
+    <text x="48" y="810" class="font cs"><tspan font-weight="700" fill="#0f172a">Stages 4–5:</tspan> Live 8-Container Smoke → GHCR + Manifest Check → ZAP DAST + Minikube Helm + Prod Gate</text>
+    <text x="48" y="833" class="font cs">Single unified tests/requirements.txt installed via uv pip · Step Summaries, SARIF &amp; Artifacts</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="734" y="712" width="676" height="136" rx="13" fill="#ffffff" stroke="#4f46e5" stroke-width="1.8" stroke-dasharray="6 4"/>
+    <rect x="734" y="712" width="676" height="32" rx="13" fill="#eef2ff"/>
+    <rect x="734" y="734" width="676" height="10" fill="#eef2ff"/>
+    <text x="752" y="733" class="font ct" fill="#312e81">Kubernetes Helm, Auto-Scaling &amp; Self-Healing (helm/)</text>
+    <rect x="1280" y="720" width="116" height="16" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="1338" y="731" text-anchor="middle" class="font pill" fill="#312e81">OPTIONAL · K8S</text>
+    <text x="752" y="766" class="font cs"><tspan font-weight="700" fill="#0f172a">Helm v2 Chart:</tspan> helm/{Chart,values,templates/*} · <tspan font-weight="700">scripts/k8s_deploy.sh</tspan> · Trivy 0 HIGH/CRIT</text>
+    <text x="752" y="790" class="font cs"><tspan font-weight="700" fill="#0f172a">Basic Built-In HPAs:</tspan> agent (1→4) · mock-erp (1→4) · streamlit-ui (1→3, NodePort 30501)</text>
+    <text x="752" y="810" class="font cs"><tspan font-weight="700" fill="#0f172a">Self-Healing:</tspan> restartPolicy: Always · startup/readiness/liveness probes · RollingUpdate (maxUnavailable=0)</text>
+    <text x="752" y="833" class="font cs">Zero code changes (CoreDNS parity) · Helm --wait --atomic --cleanup-on-fail automatic rollback</text>
+  </g>
+
+  <!-- ==================== CLEAN NON-CROSSING CONNECTORS ==================== -->
+  <!-- Tier 1 -> Tier 2 -->
+  <line x1="190" y1="146" x2="190" y2="215" stroke="#2563eb" stroke-width="1.9" marker-end="url(#ab)"/>
+  <line x1="531" y1="146" x2="531" y2="299" stroke="#2563eb" stroke-width="1.8" marker-end="url(#ab)" marker-start="url(#ab)"/>
+  <polyline points="888,146 888,158 1024,158 1024,316 1016,316" fill="none" stroke="#d97706" stroke-width="1.7" stroke-dasharray="5 3" marker-end="url(#aa)"/>
+  <polyline points="1240,146 1240,164 1042,164 1042,334 1016,334" fill="none" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="5 3" marker-end="url(#ap)"/>
+
+  <!-- Core internal -->
+  <line x1="284" y1="280" x2="284" y2="299" stroke="#2563eb" stroke-width="1.9" marker-end="url(#ab)"/>
+  <line x1="780" y1="302" x2="780" y2="283" stroke="#0d9488" stroke-width="1.9" marker-end="url(#at)"/>
+  <line x1="207" y1="432" x2="207" y2="465" stroke="#059669" stroke-width="1.9" marker-end="url(#ag)"/>
+  <line x1="533" y1="432" x2="533" y2="465" stroke="#059669" stroke-width="1.9" marker-end="url(#ag)" marker-start="url(#ag)"/>
+  <line x1="859" y1="432" x2="859" y2="465" stroke="#059669" stroke-width="1.9" marker-end="url(#ag)" marker-start="url(#ag)"/>
+
+  <!-- Core <-> Optional Profiles -->
+  <polyline points="1014,356 1042,356 1042,256 1066,256" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aa)"/>
+  <line x1="1068" y1="342" x2="1016" y2="342" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#ap)"/>
+  <line x1="1228" y1="392" x2="1228" y2="380" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#ap)"/>
+
+  <!-- Compose -> Cloud Services -->
+  <line x1="253" y1="580" x2="253" y2="609" stroke="#059669" stroke-width="2" marker-end="url(#ag)"/>
+  <line x1="721" y1="580" x2="721" y2="609" stroke="#7c3aed" stroke-width="1.7" stroke-dasharray="5 3" marker-end="url(#ap)"/>
+  <line x1="1188" y1="580" x2="1188" y2="609" stroke="#d97706" stroke-width="1.7" stroke-dasharray="5 3" marker-end="url(#aa)"/>
+
+  <!-- CI/CD -> K8s -->
+  <line x1="706" y1="780" x2="731" y2="780" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#at)"/>
 </svg>

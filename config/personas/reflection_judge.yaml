@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: RAGAS Reflection Judge Agent
-# Used by: agents/rag_agents/ragas_adapter.py (GatewayRagasLLM.generate)
+# Used by: core_agents/rag_agents/ragas_adapter.py (GatewayRagasLLM.generate)
 # =============================================================
 
 name: "Audit Reflection Judge"

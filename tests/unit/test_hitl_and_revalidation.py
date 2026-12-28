@@ -25,7 +25,7 @@ from decimal import Decimal
 
 import pytest
 
-from agents.domain import ExtractedInvoice, HumanDecision, StoredCorrection
+from core_agents.domain import ExtractedInvoice, HumanDecision, StoredCorrection
 from config import corrections
 from integrations.locks import InvoiceBusyError
 from tests.conftest import CLEAN_INVOICE, FakeErp
@@ -37,6 +37,7 @@ log = logging.getLogger("test_hitl_and_revalidation")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture HITL, validation node, and runner logs into ``tests/unit/test_hitl_and_revalidation.log``."""
     with capture_logs_to(
         __file__,
         logger_names=("test_hitl_and_revalidation", "workflows.validation.nodes", "workflows.runner"),
@@ -47,11 +48,18 @@ def _grouped_log():
 
 
 def _sc(path: str, value: str | None, cycle: int = 0) -> StoredCorrection:
+    """Build a ``StoredCorrection`` for ``path`` and ``value`` at ``cycle`` stamped with UTC now."""
     return StoredCorrection(field_path=path, corrected_value=value, review_cycle=cycle,
                             reviewer="auditor", created_at=datetime.now(UTC))
 
 
 def test_corrections_overlay_immutable_latest_wins_and_clears_invalid():
+    """Verify ``apply_corrections`` leaves input immutable, applies latest-wins, and clears invalid flags.
+
+    Applies date, currency symbol, multi-cycle line-item price override, and empty-string
+    nulling corrections, confirming the original ``ExtractedInvoice`` is unchanged and the
+    corrected date path is removed from ``extras["invalid_fields"]``.
+    """
     log.info("--- [1/8] Corrections overlay: immutable original, latest wins, clears invalid_fields ---")
     raw = copy.deepcopy(CLEAN_INVOICE)
     raw["header"]["invoice_date"] = None
@@ -83,6 +91,7 @@ def test_corrections_overlay_immutable_latest_wins_and_clears_invalid():
 
 
 def test_corrections_overlay_error_cases():
+    """Verify ``apply_corrections`` raises ``CorrectionError`` for invalid paths, lines, numbers, and dates."""
     log.info("--- [2/8] Corrections overlay raises CorrectionError on bad path, missing line, or bad value ---")
     inv = ExtractedInvoice.model_validate(CLEAN_INVOICE)
 
@@ -98,6 +107,12 @@ def test_corrections_overlay_error_cases():
 
 
 def test_hitl_pause_payload_and_approve_reject_decisions(env, make_file):
+    """Verify HITL interrupt payload structure and approve, reject, and human-override decisions.
+
+    Ingests three invoices through ``runner`` to test: (A) pending review payload inspection
+    and approval, (B) rejecting a currency mismatch with reason persistence, and (C) human
+    approval overriding a system ``reject`` recommendation.
+    """
     log.info("--- [3/8] HITL interrupt payload, pending review query, approve & reject paths ---")
     _, repo, calls, knobs = env
 
@@ -135,6 +150,12 @@ def test_hitl_pause_payload_and_approve_reject_decisions(env, make_file):
 
 
 def test_hitl_manual_review_corrections_loop_and_bounded_auto_reject(env, make_file):
+    """Verify ``manual_review`` loops up to ``max_review_cycles=3`` before auto-rejecting on the 4th try.
+
+    Ingests an over-billed invoice, submits three ``manual_review`` decisions that remain
+    ``awaiting_review``, then confirms the 4th decision finalizes as ``auto_rejected``,
+    indexes the invoice, and stores 4 report versions.
+    """
     log.info("--- [4/8] HITL manual review corrections loop & max_review_cycles=3 auto-reject cap ---")
     _, repo, _, knobs = env
     over = copy.deepcopy(CLEAN_INVOICE)
@@ -161,6 +182,12 @@ def test_hitl_manual_review_corrections_loop_and_bounded_auto_reject(env, make_f
 
 
 def test_revalidate_from_approved_rejected_auto_rejected_and_validation_error(env, make_file):
+    """Verify ``runner.revalidate`` re-runs approved and ``validation_error`` invoices end to end.
+
+    Checks that revalidating an approved invoice creates a new ``inv-<id>-r*`` thread,
+    resets ``review_cycle`` to 0, increments report version to 2, logs a ``revalidate``
+    feedback entry, and re-upserts vectors on approval; then verifies recovery after ERP downtime.
+    """
     log.info("--- [5/8] runner.revalidate() works from approved, rejected, and validation_error ---")
     _, repo, calls, knobs = env
 
@@ -197,6 +224,7 @@ def test_revalidate_from_approved_rejected_auto_rejected_and_validation_error(en
 
 
 def test_revalidate_preserves_prior_human_corrections(env, make_file):
+    """Verify prior stored human corrections are re-applied on revalidation without mutating raw extraction."""
     log.info("--- [6/8] Revalidation re-applies previously stored human corrections ---")
     _, repo, _, knobs = env
     over = copy.deepcopy(CLEAN_INVOICE)
@@ -230,6 +258,7 @@ def test_revalidate_preserves_prior_human_corrections(env, make_file):
 
 
 def test_revalidate_refused_for_disallowed_statuses(env, make_file):
+    """Verify ``runner.revalidate`` rejects ``awaiting_review``, ``failed``, and unknown invoice IDs."""
     log.info("--- [7/8] Revalidation refused for awaiting_review, failed, and unknown invoice ---")
     _, _, _, knobs = env
 
@@ -249,6 +278,7 @@ def test_revalidate_refused_for_disallowed_statuses(env, make_file):
 
 
 def test_hitl_guards_unknown_invoice_and_busy_lock(env, make_file, monkeypatch: pytest.MonkeyPatch):
+    """Verify missing-invoice and busy-lock guards raise ``InvoiceNotFoundError`` and ``InvoiceBusyError``."""
     log.info("--- [8/8] Guards: InvoiceNotFoundError, NotAwaitingReviewError, and InvoiceBusyError ---")
     with pytest.raises(runner.InvoiceNotFoundError):
         runner.get_pending_review("00000000-0000-0000-0000-000000000000")

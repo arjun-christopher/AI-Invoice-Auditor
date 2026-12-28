@@ -20,10 +20,10 @@ from typing import Any
 import litellm
 import pytest
 
-from agents import parsing, reporting, translation
-from agents.domain import HumanDecision
-from agents.rag_agents import rag, sql_tool
-from agents.rag_agents.ragas_adapter import GatewayRagasLLM
+from core_agents import parsing, reporting, translation
+from core_agents.domain import HumanDecision
+from core_agents.rag_agents import rag, sql_tool
+from core_agents.rag_agents.ragas_adapter import GatewayRagasLLM
 from config import prompts
 from integrations import llm
 from tests.conftest import CLEAN_INVOICE
@@ -35,6 +35,7 @@ log = logging.getLogger("test_persona_pipeline")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture workflow and agent logs for the persona pipeline suite to a log file."""
     with capture_logs_to(
         __file__,
         logger_names=(
@@ -42,11 +43,11 @@ def _grouped_log():
             "workflows.ingestion.nodes",
             "workflows.validation.nodes",
             "workflows.query.nodes",
-            "agents.translation",
-            "agents.parsing",
-            "agents.reporting",
-            "agents.rag_agents.rag",
-            "agents.rag_agents.sql_tool",
+            "core_agents.translation",
+            "core_agents.parsing",
+            "core_agents.reporting",
+            "core_agents.rag_agents.rag",
+            "core_agents.rag_agents.sql_tool",
         ),
     ) as path:
         log.info("=== START: End-to-End Persona Pipeline Integration Tests ===")
@@ -55,10 +56,12 @@ def _grouped_log():
 
 
 def _fake_litellm_resp(content: str) -> Any:
+    """Build a minimal object matching LiteLLM's choices[0].message.content shape."""
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 def _identify_persona(system_text: str) -> str:
+    """Match a LiteLLM system message against configured YAML personas and return its name."""
     for name in (
         "translator",
         "invoice_parser",

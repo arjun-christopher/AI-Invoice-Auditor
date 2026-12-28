@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host CLI wrapper for the AI Invoice Auditor corporate log collector.
+"""Host CLI wrapper for the AI Invoice Auditor real-time log collector.
 
 Real-time logging starts **automatically** whenever the stack is launched via
 ``docker compose up -d`` (managed inside the ``agent`` service writing to the
@@ -60,10 +60,12 @@ from integrations.log_collector import (  # noqa: E402, F401
 
 
 def _pid_file(logs_dir: Path) -> Path:
+    """Return the path to the host daemon PID file inside ``logs_dir``."""
     return logs_dir / PID_FILENAME
 
 
 def _pid_alive(pid: int) -> bool:
+    """Return True if a process with the given positive PID currently exists."""
     if pid <= 0:
         return False
     try:
@@ -74,6 +76,7 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _read_pid(logs_dir: Path) -> int | None:
+    """Read the daemon PID file, removing it and returning None if the process is gone."""
     pf = _pid_file(logs_dir)
     if not pf.is_file():
         return None
@@ -91,6 +94,10 @@ def _read_pid(logs_dir: Path) -> int | None:
 
 
 def start_daemon(args: argparse.Namespace) -> int:
+    """Launch this script as a detached background process and record its PID.
+
+    Returns 0 immediately without spawning a duplicate if a live daemon PID already exists.
+    """
     logs_dir = Path(args.logs_dir).resolve()
     logs_dir.mkdir(parents=True, exist_ok=True)
     existing = _read_pid(logs_dir)
@@ -111,6 +118,7 @@ def start_daemon(args: argparse.Namespace) -> int:
     if args.since:
         cmd.extend(["--since", args.since])
 
+    # Detach stdio and create an independent session/process group so the collector survives shell exit.
     popen_kw: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -129,6 +137,7 @@ def start_daemon(args: argparse.Namespace) -> int:
 
 
 def stop_daemon(logs_dir: Path) -> int:
+    """Send SIGTERM to the detached host collector, wait up to 3s for exit, and clean up its PID file."""
     pid = _read_pid(logs_dir)
     if pid is None:
         print("Host log collector is not running.")
@@ -151,6 +160,7 @@ def stop_daemon(logs_dir: Path) -> int:
 
 
 def print_status(logs_dir: Path) -> int:
+    """Print host daemon status along with file counts and latest log sizes per category."""
     pid = _read_pid(logs_dir)
     print(f"Host daemon : {'RUNNING (PID ' + str(pid) + ')' if pid else 'STOPPED (automatic in-stack logging runs inside agent container)'}")
     print(f"Logs root   : {logs_dir}")
@@ -163,7 +173,28 @@ def print_status(logs_dir: Path) -> int:
     return 0
 
 
+def _env_float(key: str, fallback: float) -> float:
+    """Read a float setting from ``os.environ`` or repo ``.env``, returning ``fallback`` if invalid."""
+    raw = os.environ.get(key)
+    if not raw:
+        env_path = REPO_ROOT / ".env"
+        if env_path.is_file():
+            for ln in env_path.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if s and not s.startswith("#") and "=" in s:
+                    k, v = s.split("=", 1)
+                    if k.strip() == key and v.strip():
+                        raw = v.strip()
+                        break
+    try:
+        return float(raw) if raw is not None else fallback
+    except ValueError:
+        return fallback
+
+
 def build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser for snapshot, daemon, status, and streaming modes."""
+    default_metrics_interval = _env_float("LOG_METRICS_INTERVAL_SECONDS", 60.0)
     p = argparse.ArgumentParser(
         description="Corporate-standard log collector CLI for AI Invoice Auditor (8 categories under logs/).",
     )
@@ -177,13 +208,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=DEFAULT_PROJECT, help=f"Docker Compose project name (default: {DEFAULT_PROJECT}).")
     p.add_argument("--tail", default="200", help="Initial log lines to read per container (default: 200; use 'all' for full buffer).")
     p.add_argument("--since", default=None, help="Optional Docker --since filter (e.g. '1h', '24h').")
-    p.add_argument("--metrics-interval", type=float, default=60.0, help="Seconds between telemetry snapshots (default: 60; 0=startup only).")
+    p.add_argument(
+        "--metrics-interval",
+        type=float,
+        default=default_metrics_interval,
+        help=f"Seconds between telemetry snapshots (default from LOG_METRICS_INTERVAL_SECONDS={default_metrics_interval:g}; 0=startup only).",
+    )
     p.add_argument("--max-file-mb", type=float, default=25.0, help="Rotate log file at this MB size (default: 25).")
     p.add_argument("--max-files", type=int, default=30, help="Max datetime log files retained per category (default: 30; 0=unlimited).")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments and execute status, daemon control, snapshot, or foreground log streaming."""
     args = build_parser().parse_args(argv)
     logs_dir = Path(args.logs_dir).resolve()
 
@@ -213,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     def _handle_signal(signum: int, _frame: Any) -> None:
+        """Request graceful collector shutdown upon SIGINT or SIGTERM."""
         collector.stop()
 
     signal.signal(signal.SIGINT, _handle_signal)

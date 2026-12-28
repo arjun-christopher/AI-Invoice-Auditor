@@ -238,22 +238,41 @@ class QueryJob:
     """Thread-safe handle for an Audit Assistant query running in the background."""
 
     def __init__(self, question: str) -> None:
+        """Initialize synchronization primitives and default status for a background query."""
         self.question = question
         self.done = threading.Event()
         self._lock = threading.Lock()
         self._cancelled = False
+        self._status: str = "Analyzing audit records..."
         self._answer: str | None = None
         self._meta: str | None = None
         self._error: str | None = None
+        self._trace_id: str | None = None
+        self._guardrail_blocked: bool = False
 
     def cancel(self) -> None:
+        """Mark the query job as cancelled so the UI ignores its result upon completion."""
         with self._lock:
             self._cancelled = True
 
     @property
     def cancelled(self) -> bool:
+        """Return True if ``cancel()`` has been called on this job."""
         with self._lock:
             return self._cancelled
+
+    def set_status(self, message: str) -> None:
+        """Update the current progress status string if ``message`` is non-empty."""
+        clean = str(message or "").strip()
+        if clean:
+            with self._lock:
+                self._status = clean
+
+    @property
+    def status_text(self) -> str:
+        """Return the latest thread-safe progress message for the running query."""
+        with self._lock:
+            return self._status
 
     def finish(
         self,
@@ -261,17 +280,51 @@ class QueryJob:
         answer: str | None = None,
         meta: str | None = None,
         error: str | None = None,
+        trace_id: str | None = None,
+        guardrail_blocked: bool = False,
     ) -> None:
+        """Store the final answer or error fields and signal the ``done`` event."""
         with self._lock:
             self._answer = answer
             self._meta = meta
             self._error = error
+            self._trace_id = trace_id
+            self._guardrail_blocked = guardrail_blocked
         self.done.set()
+
+    @property
+    def guardrail_blocked(self) -> bool:
+        """Return True when the backend declined the query via a Responsible AI guardrail."""
+        with self._lock:
+            return self._guardrail_blocked
+
+    @property
+    def trace_id(self) -> str | None:
+        """Return the backend trace ID recorded when the query finished, or None."""
+        with self._lock:
+            return self._trace_id
 
     def result(self) -> tuple[str | None, str | None, str | None]:
         """Return a thread-safe (answer, meta, error) snapshot."""
         with self._lock:
             return self._answer, self._meta, self._error
+
+
+_GUARDRAIL_REFUSAL_PREFIXES = (
+    "I cannot process that request because it appears to contain instructions that attempt to override",
+    "I cannot assist with that request because it violates enterprise content safety policies.",
+    "I'm the **Audit Assistant** for **AI Invoice Auditor**, so I can only answer questions about",
+)
+
+
+def _is_guardrail_refusal_response(res: dict[str, Any], status_text: str) -> bool:
+    """Return True when a query response or stream status indicates a guardrail refusal."""
+    if bool(res.get("guardrail_blocked")):
+        return True
+    if "declined by responsible ai guardrail" in (status_text or "").lower():
+        return True
+    answer = " ".join(str(res.get("answer") or "").split())
+    return any(answer.startswith(prefix) for prefix in _GUARDRAIL_REFUSAL_PREFIXES)
 
 
 def start_query_job(
@@ -280,14 +333,25 @@ def start_query_job(
     vendor: str | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> QueryJob:
-    """Run api.ask() on a daemon thread so switching Streamlit pages never aborts it."""
+    """Run api.ask_stream() (or api.ask() when monkeypatched/fallback) on a daemon thread
+    so switching Streamlit pages never aborts it and live A2A SSE progress updates stream in."""
     job = QueryJob(question)
     ask_fn = api.ask
+    use_stream = ask_fn is getattr(api, "_DEFAULT_ASK", None) and hasattr(api, "ask_stream")
+    stream_fn = getattr(api, "ask_stream", None)
     prior_history = list(history) if history else None
 
     def _run() -> None:
         try:
-            if prior_history:
+            if use_stream and callable(stream_fn):
+                res = stream_fn(
+                    question,
+                    invoice_id,
+                    vendor,
+                    history=prior_history,
+                    on_status=job.set_status,
+                )
+            elif prior_history:
                 try:
                     res = ask_fn(question, invoice_id, vendor, history=prior_history)
                 except TypeError:
@@ -296,7 +360,8 @@ def start_query_job(
                 res = ask_fn(question, invoice_id, vendor)
             answer = (res.get("answer") or "").strip() or "No answer available."
             meta = format_answer_source(res.get("answer_source"))
-            job.finish(answer=answer, meta=meta)
+            blocked = _is_guardrail_refusal_response(res, job.status_text)
+            job.finish(answer=answer, meta=meta, trace_id=res.get("trace_id"), guardrail_blocked=blocked)
         except api.AgentError as exc:
             job.finish(error=exc.detail)
         except Exception as exc:  # noqa: BLE001
@@ -307,6 +372,7 @@ def start_query_job(
 
 
 def _clean_text(value: Any) -> str:
+    """Convert any scalar value to a stripped string, returning an empty string for None/NaN."""
     if value is None:
         return ""
     try:
@@ -332,6 +398,7 @@ def format_detected_at(value: Any) -> str:
 
 
 def _row_search_text(row: dict[str, Any], label_fn: Callable[[dict[str, Any]], str] | None = None) -> str:
+    """Concatenate searchable invoice fields and optional display label into a lowercase string."""
     parts = [
         _clean_text(row.get("invoice_id")),
         _clean_text(row.get("invoice_no")),
@@ -1493,7 +1560,7 @@ def _document_meta_caption(inv: dict[str, Any]) -> str:
 
 
 def _render_original_preview(inv: dict[str, Any], invoice_id: str) -> None:
-    """Render PDF/PNG page preview with hover fullscreen zoom, or a DOCX info note."""
+    """Render PDF/PNG page preview with hover fullscreen zoom, or an info note for DOCX/TXT."""
     if inv["file_type"] in ("pdf", "png"):
         pages = max(int(inv.get("page_count") or 1), 1)
         page = st.number_input("Page", 1, pages, 1, key=f"page-{invoice_id}") if pages > 1 else 1
@@ -1502,11 +1569,14 @@ def _render_original_preview(inv: dict[str, Any], invoice_id: str) -> None:
             _fullscreen_document_preview(img, invoice_id=invoice_id, file_name=inv["file_name"], page=int(page))
         except api.AgentError as exc:
             st.warning(f"Preview not available: {exc.detail}")
+    elif inv["file_type"] == "txt":
+        st.info("Plain text documents have no page preview. Review the extracted text instead.")
     else:
         st.info("Word documents have no page preview. Review the extracted text instead.")
 
 
 def _render_text_area(text: str | None, *, key: str, height: int = 520) -> None:
+    """Render a read-only Streamlit text area with a collapsed label for document text display."""
     st.text_area(
         "text",
         text or "",
@@ -1552,6 +1622,8 @@ def document_viewer(inv: dict[str, Any], *, compact: bool = False) -> None:
             tab_labels: list[str] = []
             if has_preview:
                 tab_labels.append("Original Preview")
+            elif inv["file_type"] == "txt":
+                st.info("Plain text documents have no page preview — showing extracted text below.")
             else:
                 st.info("Word documents have no page preview — showing extracted text below.")
             tab_labels.append("Extracted Text")
@@ -1668,7 +1740,7 @@ def report_block(invoice_id: str, report: dict[str, Any], *, view: str = "review
             st.dataframe(disc, width="stretch", hide_index=True)
 
     with st.container(border=True):
-        hdr_l, hdr_html, hdr_pdf = st.columns([3.4, 1, 1], gap="small", vertical_alignment="center")
+        hdr_l, hdr_html, hdr_pdf, hdr_csv = st.columns([2.9, 0.9, 0.9, 0.9], gap="small", vertical_alignment="center")
         with hdr_l:
             st.markdown("##### Detailed Audit Report")
             st.caption(
@@ -1712,6 +1784,23 @@ def report_block(invoice_id: str, report: dict[str, Any], *, view: str = "review
                     file_name=f"{base_name}.pdf",
                     mime="application/pdf",
                     key=f"dl-pdf-{invoice_id}-{report['version']}-{view}",
+                    width="stretch",
+                )
+            except api.AgentError:
+                pass
+        with hdr_csv:
+            try:
+                csv_bytes = (
+                    api.report_csv(invoice_id, report["version"], view=view)
+                    if view != "review"
+                    else api.report_csv(invoice_id, report["version"])
+                )
+                st.download_button(
+                    "Download CSV",
+                    csv_bytes,
+                    file_name=f"{base_name}.csv",
+                    mime="text/csv",
+                    key=f"dl-csv-{invoice_id}-{report['version']}-{view}",
                     width="stretch",
                 )
             except api.AgentError:
@@ -1761,3 +1850,47 @@ def feedback_history(invoice_id: str) -> None:
             }
         )
         st.dataframe(display, width="stretch", hide_index=True)
+
+
+_GUARDRAIL_CHECK_CODES = frozenset({
+    "prompt_injection_detected",
+    "invisible_text_detected",
+    "translation_fidelity_drift",
+})
+
+
+def extract_guardrail_discrepancies(report: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return RAI security guardrail discrepancies from a report row."""
+    if not isinstance(report, dict):
+        return []
+    rjson = report.get("report_json")
+    if not isinstance(rjson, dict):
+        return []
+    discs = rjson.get("discrepancies") or []
+    return [
+        d for d in discs
+        if isinstance(d, dict) and str(d.get("check_code") or "") in _GUARDRAIL_CHECK_CODES
+    ]
+
+
+def guardrail_alert_banner(report: dict[str, Any] | None) -> bool:
+    """Render a prominent Security Guardrail Banner when an invoice has RAI detections.
+
+    Returns True if a banner was rendered.
+    """
+    hits = extract_guardrail_discrepancies(report)
+    if not hits:
+        return False
+    lines = ["**Security Guardrail Alert — Manual Verification Required**"]
+    for d in hits:
+        code = str(d.get("check_code") or "guardrail_alert").replace("_", " ").title()
+        loc = str(d.get("field_name") or "document")
+        msg = str(d.get("message") or "").strip()
+        excerpt = str(d.get("invoice_value") or "").strip()
+        bullet = f"- **{code}** (`{loc}`): {msg}"
+        if excerpt:
+            safe_preview = excerpt[:180].replace("`", "'")
+            bullet += f" — Preview: `{safe_preview}`"
+        lines.append(bullet)
+    st.warning("\n".join(lines), icon=":material/security:")
+    return True

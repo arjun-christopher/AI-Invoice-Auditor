@@ -9,12 +9,14 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from agents.domain import FIELD_PATH_RE, ExtractedInvoice, StoredCorrection
-from agents import coerce
+from core_agents.domain import FIELD_PATH_RE, ExtractedInvoice, StoredCorrection
+from core_agents import coerce
 from config.rules import load_rules
 
 
 class CorrectionError(ValueError):
+    """Raised when a human correction has an invalid field path, line number, or value."""
+
     pass
 
 
@@ -23,6 +25,11 @@ _DATES = {"invoice_date", "due_date"}
 
 
 def _convert(field: str, raw: str | None) -> Any:
+    """Coerce a raw string correction into the target domain type for ``field``.
+
+    Empty or ``None`` inputs clear the field to ``None``; unparseable non-empty values
+    raise ``CorrectionError``.
+    """
     if raw is None or str(raw).strip() == "":
         return None
     if field in _DECIMALS:
@@ -39,7 +46,12 @@ def _convert(field: str, raw: str | None) -> Any:
 
 
 def apply_corrections(extracted: ExtractedInvoice, corrections: list[StoredCorrection]) -> ExtractedInvoice:
-    """New invoice with corrections applied oldest-first (latest wins)."""
+    """Return a deep-copied invoice with stored corrections overlaid oldest-first (latest wins).
+
+    Validates each ``field_path`` against ``FIELD_PATH_RE``, coerces values via ``_convert``,
+    removes corrected entries from ``extras["invalid_fields"]``, and records the applied
+    overrides under ``extras["corrected_fields"]``.
+    """
     data = copy.deepcopy(extracted.model_dump())
     lines_by_no = {li["line_no"]: li for li in data["line_items"]}
     applied: dict[str, str | None] = {}

@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,8 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 from config.config import get_settings
-from agents.domain import IndexChunk, RetrievedChunk
+from core_agents.domain import IndexChunk, RetrievedChunk
+from integrations import llm as _llm_gateway
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +65,7 @@ def get_bm25_model() -> SparseTextEmbedding:
 
 
 def _to_qdrant_sparse(emb: Any) -> qm.SparseVector:
+    """Convert a fastembed sparse embedding into a Qdrant ``SparseVector`` of int/float lists."""
     indices = emb.indices.tolist() if hasattr(emb.indices, "tolist") else list(emb.indices)
     values = emb.values.tolist() if hasattr(emb.values, "tolist") else list(emb.values)
     return qm.SparseVector(
@@ -93,6 +96,7 @@ def embed_bm25_query(text: str) -> qm.SparseVector:
 
 @lru_cache
 def get_client() -> QdrantClient:
+    """Return a cached ``QdrantClient`` for ``QDRANT_URL`` (or ``:memory:`` in tests)."""
     url = get_settings().QDRANT_URL
     if url == ":memory:":                       # tests only
         return QdrantClient(location=":memory:")
@@ -100,38 +104,85 @@ def get_client() -> QdrantClient:
 
 
 def _collection() -> str:
+    """Return the configured primary Qdrant collection name."""
     return get_settings().QDRANT_COLLECTION
 
 
-def _collection_has_sparse(client: QdrantClient | None = None) -> bool:
-    c = client or get_client()
+def _is_ollama_embed_model(model: str | None) -> bool:
+    """Return ``True`` if ``model`` uses an ``ollama/`` or ``ollama_chat/`` prefix."""
+    return bool(model and model.strip().lower().startswith(("ollama/", "ollama_chat/")))
+
+
+def _collection_for_dim(dim: int | None, *, embed_model: str | None = None) -> str:
+    """Resolve canonical Qdrant collection for primary cloud embeddings, or an isolated
+    fallback collection (e.g. ``invoices_ollama_1024``) when vectors come from a local
+    Ollama embedding fallback (or a different dimension) so vector spaces never collide.
+    """
+    primary = _collection()
+    if dim is None:
+        return primary
+    if _is_ollama_embed_model(embed_model) or dim != get_settings().EMBEDDING_DIM:
+        return f"{primary}_ollama_{dim}"
+    return primary
+
+
+def _managed_collections(client: QdrantClient) -> list[str]:
+    """Return existing Qdrant collections owned by this app (primary + any _ollama_<dim> fallback)."""
+    primary = _collection()
+    prefix = f"{primary}_ollama_"
     try:
-        info = c.get_collection(_collection())
+        cols = [c.name for c in client.get_collections().collections]
+    except Exception:  # noqa: BLE001
+        return [primary]
+    return [name for name in cols if name == primary or name.startswith(prefix)]
+
+
+def _collection_has_sparse(client: QdrantClient | None = None, collection_name: str | None = None) -> bool:
+    """Return ``True`` if ``collection_name`` is configured with the ``bm25`` sparse vector."""
+    c = client or get_client()
+    name = collection_name or _collection()
+    try:
+        info = c.get_collection(name)
         sparse = getattr(info.config.params, "sparse_vectors", None) or {}
         return SPARSE_VECTOR_NAME in sparse
     except Exception:  # noqa: BLE001
         return False
 
 
-def _create_hybrid_collection(client: QdrantClient, dim: int) -> None:
+def _create_hybrid_collection(client: QdrantClient, dim: int, collection_name: str | None = None) -> None:
+    """Create a Qdrant collection with COSINE dense vectors of size ``dim`` and IDF BM25 sparse vectors."""
+    name = collection_name or _collection()
     sparse_cfg = {SPARSE_VECTOR_NAME: qm.SparseVectorParams(modifier=qm.Modifier.IDF)}
     client.create_collection(
-        _collection(),
+        name,
         vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE),
         sparse_vectors_config=sparse_cfg,
     )
 
 
-def _ensure_payload_indexes(client: QdrantClient) -> None:
+def _ensure_payload_indexes(client: QdrantClient, collection_name: str | None = None) -> None:
+    """Create keyword payload indexes for every field in ``PAYLOAD_INDEXES``, ignoring duplicates."""
+    name = collection_name or _collection()
     for field in PAYLOAD_INDEXES:
         try:
             client.create_payload_index(
-                _collection(),
+                name,
                 field_name=field,
                 field_schema=qm.PayloadSchemaType.KEYWORD,
             )
         except Exception as exc:  # noqa: BLE001 - already exists / not supported in local mode
-            log.debug("payload index %s: %s", field, exc)
+            log.debug("payload index %s (%s): %s", field, name, exc)
+
+
+def _ensure_fallback_collection(client: QdrantClient, name: str, dim: int) -> None:
+    """Lazily create an isolated hybrid dense+BM25 collection for Ollama fallback vectors."""
+    if not client.collection_exists(name):
+        log.info(
+            "creating isolated fallback qdrant collection %s (dim=%s, hybrid sparse=%s)",
+            name, dim, SPARSE_VECTOR_NAME,
+        )
+        _create_hybrid_collection(client, dim, collection_name=name)
+        _ensure_payload_indexes(client, collection_name=name)
 
 
 def ensure_collection() -> None:
@@ -201,6 +252,7 @@ def recreate_collection_if_missing_sparse() -> bool:
 
 
 def _invoice_filter(invoice_id: str) -> qm.Filter:
+    """Build a Qdrant filter matching points with ``invoice_id`` equal to the given value."""
     return qm.Filter(must=[qm.FieldCondition(key="invoice_id", match=qm.MatchValue(value=invoice_id))])
 
 
@@ -217,8 +269,15 @@ def _build_query_filter(
     vendor_ids: list[str] | None = None,
     file_names: list[str] | None = None,
     source_type: str | None = None,
+    language: str | None = None,
     status: str | None = None,
 ) -> qm.Filter | None:
+    """Build a composite Qdrant metadata filter from optional entity and attribute constraints.
+
+    Combines single-field conditions with ``must``, case-insensitive vendor and
+    language matches with ``should``, and multi-entity lists into an OR clause.
+    Returns ``None`` when no constraints are provided.
+    """
     must: list[Any] = []
     if invoice_id:
         must.append(qm.FieldCondition(key="invoice_id", match=qm.MatchValue(value=invoice_id)))
@@ -265,18 +324,42 @@ def _build_query_filter(
         must.append(qm.Filter(should=multi_should))
     if source_type:
         must.append(qm.FieldCondition(key="source_type", match=qm.MatchValue(value=source_type)))
+    if language:
+        lang_clean = language.strip()
+        if lang_clean:
+            lang_low = lang_clean.lower()
+            if lang_low != lang_clean:
+                must.append(qm.Filter(should=[
+                    qm.FieldCondition(key="language", match=qm.MatchValue(value=lang_low)),
+                    qm.FieldCondition(key="language", match=qm.MatchValue(value=lang_clean)),
+                ]))
+            else:
+                must.append(qm.FieldCondition(key="language", match=qm.MatchValue(value=lang_low)))
     if status:
         must.append(qm.FieldCondition(key="status", match=qm.MatchValue(value=status)))
     return qm.Filter(must=must) if must else None
 
 
-def replace_invoice_points(invoice_id: str, chunks: list[IndexChunk], vectors: list[list[float]]) -> int:
+def replace_invoice_points(
+    invoice_id: str,
+    chunks: list[IndexChunk],
+    vectors: list[list[float]],
+    *,
+    embed_model: str | None = None,
+) -> int:
     """Delete all points of the invoice, then upsert the new ones (a corrected
     invoice can produce fewer chunks than before)."""
     if len(chunks) != len(vectors):
         raise ValueError("chunks and vectors differ in length")
+    t0 = time.perf_counter()
     client = get_client()
-    use_sparse = _collection_has_sparse(client)
+    vec_dim = len(vectors[0]) if vectors else None
+    resolved_model = embed_model if embed_model is not None else _llm_gateway.last_embed_model()
+    target_coll = _collection_for_dim(vec_dim, embed_model=resolved_model)
+    if target_coll != _collection() and vec_dim is not None:
+        _ensure_fallback_collection(client, target_coll, vec_dim)
+
+    use_sparse = _collection_has_sparse(client, target_coll)
     sparse_vecs: list[qm.SparseVector] | None = None
     if use_sparse and chunks:
         try:
@@ -284,7 +367,13 @@ def replace_invoice_points(invoice_id: str, chunks: list[IndexChunk], vectors: l
         except Exception as exc:  # noqa: BLE001 - degrade gracefully to dense-only upsert
             log.warning("fastembed BM25 document embedding failed, upserting dense-only: %s", exc)
             sparse_vecs = None
-    client.delete(_collection(), points_selector=qm.FilterSelector(filter=_invoice_filter(invoice_id)), wait=True)
+
+    # Remove prior points for this invoice across all managed collections so switching
+    # between Bedrock and Ollama fallback never leaves stale duplicates.
+    inv_sel = qm.FilterSelector(filter=_invoice_filter(invoice_id))
+    for existing_coll in _managed_collections(client):
+        client.delete(existing_coll, points_selector=inv_sel, wait=True)
+
     points: list[qm.PointStruct] = []
     for idx, (c, v) in enumerate(zip(chunks, vectors, strict=True)):
         vec_payload: Any = (
@@ -309,11 +398,16 @@ def replace_invoice_points(invoice_id: str, chunks: list[IndexChunk], vectors: l
             },
         ))
     for i in range(0, len(points), UPSERT_BATCH):
-        client.upsert(_collection(), points=points[i:i + UPSERT_BATCH], wait=True)
+        client.upsert(target_coll, points=points[i:i + UPSERT_BATCH], wait=True)
+    log.info(
+        "event=qdrant_upsert invoice_id=%s collection=%s points=%d dim=%s sparse=%s duration_ms=%.1f",
+        invoice_id, target_coll, len(points), vec_dim, sparse_vecs is not None, (time.perf_counter() - t0) * 1000.0,
+    )
     return len(points)
 
 
 def _to_retrieved(points: list[Any]) -> list[RetrievedChunk]:
+    """Convert raw Qdrant scored points into ``RetrievedChunk`` domain models."""
     return [
         RetrievedChunk(
             point_id=str(p.id),
@@ -334,7 +428,7 @@ def _to_retrieved(points: list[Any]) -> list[RetrievedChunk]:
 
 
 def search(
-    vector: list[float],
+    vector: list[float] | None,
     *,
     top_k: int,
     query_text: str | None = None,
@@ -349,10 +443,20 @@ def search(
     vendor_ids: list[str] | None = None,
     file_names: list[str] | None = None,
     source_type: str | None = None,
+    language: str | None = None,
     status: str | None = None,
     score_threshold: float | None = None,
     hybrid: bool = True,
+    embed_model: str | None = None,
 ) -> list[RetrievedChunk]:
+    """Search Qdrant chunks using hybrid dense + BM25 RRF, dense-only, or sparse-only retrieval.
+
+    Routes queries to the collection matching ``vector`` dimensions and
+    ``embed_model``. Falls back from hybrid RRF to dense search on failure, and
+    to BM25 sparse search on the primary collection when an isolated Ollama
+    fallback collection does not exist or yields zero hits.
+    """
+    t0 = time.perf_counter()
     client = get_client()
     qfilter = _build_query_filter(
         invoice_id=invoice_id,
@@ -366,20 +470,61 @@ def search(
         vendor_ids=vendor_ids,
         file_names=file_names,
         source_type=source_type,
+        language=language,
         status=status,
     )
+    vec_dim = len(vector) if vector is not None else None
+    resolved_model = embed_model if embed_model is not None else _llm_gateway.last_embed_model()
+    target_coll = _collection_for_dim(vec_dim, embed_model=resolved_model)
+    primary_coll = _collection()
+
+    # If dense query came from an Ollama fallback dimension whose isolated collection does not
+    # yet exist, degrade cleanly to BM25 sparse search on the primary collection so previously
+    # Bedrock-indexed invoices remain searchable.
+    if target_coll != primary_coll and not client.collection_exists(target_coll):
+        vector = None
+        target_coll = primary_coll
+
     sparse: qm.SparseVector | None = None
-    if hybrid and query_text and _collection_has_sparse(client):
+    if (hybrid or vector is None) and query_text and _collection_has_sparse(client, target_coll):
         try:
             sparse = embed_bm25_query(query_text)
         except Exception as exc:  # noqa: BLE001 - fall back to dense search cleanly
-            log.warning("fastembed BM25 query embedding failed, falling back to dense search: %s", exc)
+            log.warning("fastembed BM25 query embedding failed: %s", exc)
             sparse = None
+
+    # Dense embedding unavailable (e.g., Bedrock embedding outage) -> offline BM25 sparse search
+    if vector is None:
+        if sparse and sparse.indices:
+            result = client.query_points(
+                target_coll,
+                query=sparse,
+                using=SPARSE_VECTOR_NAME,
+                limit=top_k,
+                query_filter=qfilter,
+                with_payload=True,
+            )
+            hits = _to_retrieved(result.points)
+            top_score = max((h.score for h in hits), default=0.0)
+            log.info(
+                "event=qdrant_search mode=sparse collection=%s top_k=%d hits=%d top_score=%.4f filtered=%s duration_ms=%.1f",
+                target_coll, top_k, len(hits), top_score, qfilter is not None, (time.perf_counter() - t0) * 1000.0,
+            )
+            return hits
+        log.info(
+            "event=qdrant_search mode=none collection=%s top_k=%d hits=0 filtered=%s duration_ms=%.1f",
+            target_coll, top_k, qfilter is not None, (time.perf_counter() - t0) * 1000.0,
+        )
+        return []
+
+    # Hybrid dense + BM25 prefetch fused with Reciprocal Rank Fusion (RRF)
+    hits: list[RetrievedChunk] = []
+    search_mode = "dense"
     if sparse and sparse.indices:
         prefetch_limit = max(top_k * 2, 16)
         try:
             result = client.query_points(
-                _collection(),
+                target_coll,
                 prefetch=[
                     qm.Prefetch(
                         query=vector,
@@ -398,21 +543,52 @@ def search(
                 limit=top_k,
                 with_payload=True,
             )
-            return _to_retrieved(result.points)
+            hits = _to_retrieved(result.points)
+            if hits:
+                search_mode = "hybrid_rrf"
         except Exception as exc:  # noqa: BLE001 - fall back to dense search cleanly
             log.warning("hybrid RRF search failed, falling back to dense search: %s", exc)
 
-    result = client.query_points(
-        _collection(),
-        query=vector,
-        limit=top_k,
-        query_filter=qfilter,
-        score_threshold=score_threshold,
-        with_payload=True,
+    # Dense-only fallback when sparse is unavailable or hybrid RRF returned nothing
+    if not hits:
+        result = client.query_points(
+            target_coll,
+            query=vector,
+            limit=top_k,
+            query_filter=qfilter,
+            score_threshold=score_threshold,
+            with_payload=True,
+        )
+        hits = _to_retrieved(result.points)
+        search_mode = "dense"
+
+    # Safety net: if querying an isolated fallback collection returned 0 hits while older points
+    # exist in the primary collection, run BM25 sparse lookup on primary so nothing is invisible.
+    if not hits and target_coll != primary_coll and sparse and sparse.indices and client.collection_exists(primary_coll):
+        if _collection_has_sparse(client, primary_coll):
+            res_primary = client.query_points(
+                primary_coll,
+                query=sparse,
+                using=SPARSE_VECTOR_NAME,
+                limit=top_k,
+                query_filter=qfilter,
+                with_payload=True,
+            )
+            hits = _to_retrieved(res_primary.points)
+            search_mode = "primary_sparse_fallback"
+    top_score = max((h.score for h in hits), default=0.0)
+    log.info(
+        "event=qdrant_search mode=%s collection=%s top_k=%d hits=%d top_score=%.4f filtered=%s duration_ms=%.1f",
+        search_mode, target_coll, top_k, len(hits), top_score, qfilter is not None, (time.perf_counter() - t0) * 1000.0,
     )
-    return _to_retrieved(result.points)
+    return hits
 
 
 def count_points(invoice_id: str | None = None) -> int:
-    return get_client().count(_collection(), count_filter=_invoice_filter(invoice_id) if invoice_id else None,
-                              exact=True).count
+    """Return the exact point count across all managed Qdrant collections, optionally per invoice."""
+    client = get_client()
+    flt = _invoice_filter(invoice_id) if invoice_id else None
+    cols = _managed_collections(client)
+    if not cols:
+        return client.count(_collection(), count_filter=flt, exact=True).count
+    return sum(client.count(c, count_filter=flt, exact=True).count for c in cols)

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: invoice-auditor
+description: AI Invoice Auditor Kubernetes Helm Chart with Auto-Scaling and Automatic Container Self-Healing
+type: application
+version: 0.1.0
+appVersion: "2.3.1"

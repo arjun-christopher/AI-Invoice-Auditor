@@ -1,17 +1,17 @@
 # Mock-ERP Microservice & Master Data Guide
 
-> **Audience:** Written for anyone—including non-technical finance reviewers, enterprise architects, and developers. It explains in plain English what the standalone **Mock-ERP** service does, what Purchase Order, Vendor, and SKU master data it serves from PostgreSQL, why the AI Agent is strictly required to call it over HTTP (and is forbidden from reading ERP SQL tables directly), how the Agent's resilient HTTP client handles retries and outages, and how offline and live container tests verify every endpoint.
+> **Audience:** Written for anyone—including non-technical finance reviewers, system architects, and developers. It explains in plain English what the standalone **Mock-ERP** service does, what Purchase Order, Vendor, and SKU master data it serves from PostgreSQL, why the AI Agent is strictly required to call it over HTTP (and is forbidden from reading ERP SQL tables directly), how the Agent's resilient HTTP client handles retries and outages, and how offline and live container tests verify every endpoint.
 
 ---
 
 ## 1. What This Service Does (in Plain English)
 
-In a real enterprise, the accounts-payable auditor is completely separate from the company's ERP (such as SAP, Oracle, or NetSuite). Whenever an invoice arrives, the auditor calls the ERP's API to verify what the company actually agreed to buy:
+In a real production system, the accounts-payable auditor is completely separate from the ERP system (such as SAP, Oracle, or NetSuite). Whenever an invoice arrives, the auditor calls the ERP's API to verify what was actually authorized to buy:
 - *"Does Purchase Order `PO-1004` exist, and what items, quantities, prices, and currency did we authorize?"*
 - *"Is vendor `VEND-004` an approved supplier in our vendor master, and what is their official name and currency?"*
 - *"What GST/tax percentage applies to item `SKU-301`?"*
 
-Our standalone **`mock-erp`** microservice (`mock-erp:v2.0.2`) provides that exact enterprise boundary:
+Our standalone **`mock-erp`** microservice (`mock-erp:v2.0.2`) provides that exact service boundary:
 1. **Backed by PostgreSQL `erp` schema:** On first startup of an empty `pgdata` volume, `10_erp_schema.sql` creates the 4 ERP tables and `15_erp_seed.sh` automatically seeds `data/ERP_mockdata/*.json`.
 2. **Database-Enforced Service Boundary (Spec 3.4):** Even though `mock-erp` and `agent` share one PostgreSQL server, PostgreSQL **explicitly revokes all access on `erp.*` from `agent_app`** (`REVOKE ALL ON SCHEMA erp`). Only `mock-erp`'s dedicated read-only role (`erp_service`) can read `erp.*`—guaranteeing the agent can never cheat and bypass the HTTP API!
 3. **Stateless & Horizontally Scalable:** Holds zero local files or session state; executes fast read-only SQL queries through a dedicated connection pool.
@@ -85,8 +85,8 @@ flowchart LR
 
 ## 4. Detailed Script-by-Script Walkthrough
 
-### A. `mock_erp/main.py` — FastAPI Service, Corporate Logging & Fail-Fast Lifespan
-- Configures UTC corporate-standard stdout logging (`YYYY-MM-DDTHH:MM:SS.mmmZ | LEVEL | mock-erp | <component> | <message>`) honoring `LOG_LEVEL` (Spec 8.1 stdout-only).
+### A. `mock_erp/main.py` — FastAPI Service, Structured Logging & Fail-Fast Lifespan
+- Configures UTC structured stdout logging (`YYYY-MM-DDTHH:MM:SS.mmmZ | LEVEL | mock-erp | <component> | <message>`) honoring `LOG_LEVEL` (Spec 8.1 stdout-only).
 - Opens the PostgreSQL connection pool inside `lifespan` via `db.open_pool()` (logging `event=pool_ready` and `event=startup_ready`). If PostgreSQL is unreachable after 60 seconds, startup raises and exits non-zero rather than serving broken responses.
 - Cleanly closes the pool on shutdown (`SIGTERM`) with `event=shutdown_complete`.
 - Runs an HTTP access middleware (`mock_erp.http`, paired with Uvicorn `--no-access-log`) that suppresses routine `200 OK` `/health` Docker probe spam while logging every PO/Vendor/SKU lookup, `404` miss (`WARNING`), `503` degraded health probe (`WARNING`), and `5xx` error (`ERROR`) with `duration_ms`.
@@ -107,7 +107,7 @@ flowchart LR
 - Uses Python **`Decimal`** (never `float`) for `Sku.gst_rate`, `PoLine.qty`, and `PoLine.unit_price`, guaranteeing zero floating-point rounding drift between Postgres `NUMERIC`, JSON serialization, and the Agent's business validation math.
 
 ### D. `integrations/erp_client.py` — Agent's Resilient HTTP Client
-Called by `agents/business_validation.py` as a context manager (`with ErpClient() as erp:`):
+Called by `core_agents/business_validation.py` as a context manager (`with ErpClient() as erp:`):
 - **404 vs. 5xx/Timeout Distinction (Critical Safety Rule!):**
   - **HTTP `404` → returns `None`:** Means *"PO/Vendor/SKU does not exist in ERP"* — a **business discrepancy** (`po_not_found`, `vendor_not_found`, `sku_not_found`).
   - **HTTP `5xx` or Network/Timeout Error → retries 3 times (`0.5s`, `1.0s`, `1.5s` backoff), then raises `ErpUnavailableError`:** Means a **technical outage** — the invoice moves to `status = 'validation_error'` and is **NEVER accidentally approved** just because the ERP went down!
@@ -164,7 +164,7 @@ Called by `agents/business_validation.py` as a context manager (`with ErpClient(
 | Live | 1 | `test_live_mock_erp_health_and_seed_collections` | Calls live `http://127.0.0.1:8001` confirming `/health == 200` and live DB counts (`6` POs, `6` vendors, `11` SKUs) match JSON seeds. |
 | Live | 2 | `test_live_mock_erp_po_vendor_sku_lookups_and_404s` | Verifies live normalized PO lookups, case-insensitive vendor/SKU queries, and `404` responses against live PostgreSQL `erp` schema. |
 | Live | 3 | `test_live_erp_client_against_container` | Uses real `integrations/erp_client.py → ErpClient` against live container (verifying `PO-1003`, `VEND-003`, `SKU-201`, and `404 → None`). |
-| Live | 4 | `test_business_validation_against_live_mock_erp` | Runs real `agents/business_validation.py` live over HTTP verifying clean match, price mismatch, currency mismatch, and unknown PO! |
+| Live | 4 | `test_business_validation_against_live_mock_erp` | Runs real `core_agents/business_validation.py` live over HTTP verifying clean match, price mismatch, currency mismatch, and unknown PO! |
 
 ### Real Log Excerpt from `tests/integration/test_mock_erp_live.log`
 
@@ -178,8 +178,52 @@ Called by `agents/business_validation.py` as a context manager (`with ErpClient(
 2026-11-20 04:55:29 | INFO    | test_mock_erp_live | PASS [4/4]: Clean match, price mismatch, currency mismatch, and unknown PO verified against live mock-erp
 ```
 
-### How to Run
+### Manual Verification & Copy-Paste `curl` Commands
+
+| URL | Method | Purpose |
+|---|---|---|
+| `http://localhost:8001/health` | `GET` | Service readiness probe verifying PostgreSQL `erp` schema connectivity (`200 ok` / `503 degraded`) |
+| `http://localhost:8001/metrics` | `GET` | Prometheus metrics endpoint scraped by Prometheus |
+| `http://localhost:8001/docs` · `http://localhost:8001/openapi.json` | `GET` | Interactive FastAPI Swagger UI & OpenAPI spec (also scanned by OWASP ZAP in CI) |
+| `http://localhost:8001/pos` | `GET` | List all seeded Purchase Orders (`6` POs + line items) |
+| `http://localhost:8001/po/{po_number}` | `GET` | Fetch one Purchase Order (normalized lookup: `PO-1004`, `po-1004`, `po1004` all resolve) |
+| `http://localhost:8001/vendors` | `GET` | List all seeded Vendors (`6` vendors) |
+| `http://localhost:8001/vendor/{vendor_id}` | `GET` | Fetch one Vendor (case-insensitive, e.g. `VEND-004`) |
+| `http://localhost:8001/skus` | `GET` | List all seeded SKU master items (`11` SKUs) |
+| `http://localhost:8001/sku/{item_code}` | `GET` | Fetch one SKU master item including GST/tax rate (e.g. `SKU-301`) |
+
+```bash
+# Health, Prometheus metrics & OpenAPI schema
+curl -s http://localhost:8001/health | python3 -m json.tool
+curl -s http://localhost:8001/metrics | head -n 20
+curl -s http://localhost:8001/openapi.json | python3 -c "import sys,json; d=json.load(sys.stdin); print(sorted(d['paths']))"
+
+# Master collections
+curl -s http://localhost:8001/pos | python3 -m json.tool
+curl -s http://localhost:8001/vendors | python3 -m json.tool
+curl -s http://localhost:8001/skus | python3 -m json.tool
+
+# Exact & normalized single-record lookups + 404 verification
+curl -s http://localhost:8001/po/PO-1004 | python3 -m json.tool
+curl -s http://localhost:8001/po/po1004 | python3 -m json.tool
+curl -s http://localhost:8001/vendor/VEND-004 | python3 -m json.tool
+curl -s http://localhost:8001/sku/SKU-301 | python3 -m json.tool
+curl -i -s http://localhost:8001/po/PO-UNKNOWN | head -n 8
+```
+
+### How to Run Automated Tests
 
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_mock_erp.py tests/integration/test_mock_erp_live.py -v
 ```
+
+---
+
+## 7. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Live ERP Connector Adapter** | Serves seeded master data from PostgreSQL `erp` schema (`GET` read-only endpoints). | Add a pluggable ERP provider interface (e.g., SAP OData / NetSuite / Oracle Fusion adapter) behind the same HTTP contract. |
+| **Pagination & Filtering** | `/pos`, `/vendors`, and `/skus` return full collections in a single payload. | Add optional `limit`, `offset`, `vendor_id`, and `updated_since` query parameters for larger master-data catalogs. |
+| **Service-to-Service Auth** | Relies on isolated internal Docker/K8s network boundaries with no API auth header. | Support optional shared Bearer token / mTLS verification between `agent` and `mock-erp`. |
+| **Write-Back & Goods Receipt (3-Way Match)** | Supports 2-way Invoice ↔ PO matching only (read-only ERP boundary). | Add optional Goods Receipt Note (GRN) lookup endpoints and an approved-invoice posting webhook for full 3-way matching. |

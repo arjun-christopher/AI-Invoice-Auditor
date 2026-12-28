@@ -14,7 +14,7 @@ Every single number extracted from an invoice, every ERP master record, every AI
 
 | Schema (Room) | Who Can Write? | Who Can Read? | Tables & Views Inside | Why It Is Isolated |
 |---|---|---|---|---|
-| **`agent`** | `agent_app` (owner) | `agent_app` only | `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations` | LangGraph's durable working memory (`PostgresSaver`). Lets a paused human-in-the-loop review survive container restarts without losing state. |
+| **`agent`** | `agent_app` (owner) | `agent_app` only | `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`, **`a2a_tasks`**, **`a2a_task_events`**, **`a2a_push_configs`**, **`a2a_push_subscriptions`**, **`a2a_push_deliveries`** | LangGraph's durable working memory (`PostgresSaver`) **plus** durable A2A Protocol v1.0+ task snapshots, ordered SSE event logs (`tasks/resubscribe`), idempotency keys (`uq_a2a_tasks_idempotency`), per-task & global hashed push webhook registrations, and push delivery audit logs (`a2a_servers/common/task_store.py`). All survive container restarts (`docker compose down && up -d`) and reset cleanly on `down -v`. |
 | **`erp`** | Seeded once on fresh volume (`15_erp_seed.sh`) | **`erp_service`** (`mock-erp`) **ONLY** | `vendors`, `skus`, `purchase_orders`, `po_line_items` | ERP master catalog. **`agent_app` is explicitly banned (`REVOKE ALL ON SCHEMA erp`)**, forcing all ERP lookups through the `mock-erp` HTTP API (Spec 3.4)! |
 | **`audit`** | `agent_app` | `agent_app`, **`audit_reader`** (`streamlit-ui` + Text-to-SQL) | `invoice_audit`, `invoice_line_items`, `reports`, `discrepancies`, `human_feedback`, `file_events`, view `v_invoice_summary` | Permanent financial audit ledger. Append-only tables cannot be modified or deleted even by `agent_app`! |
 
@@ -36,6 +36,8 @@ Every single number extracted from an invoice, every ERP master record, every AI
 │   └── locks.py                          # Per-invoice mutual exclusion via pg_try_advisory_lock
 ├── workflows/
 │   └── checkpointer.py                   # Initializes LangGraph PostgresSaver on the `agent` schema pool
+├── a2a_servers/common/
+│   └── task_store.py                     # Durable PostgresA2ATaskStore & PushConfigStore (agent.a2a_{tasks,task_events,push_configs}, native psycopg — zero SQLAlchemy)
 └── tests/
     ├── unit/
     │   ├── test_postgres_schema.py       # 7 offline static/unit tests for all 5 initdb scripts, Settings, pools, locks & helpers
@@ -60,7 +62,7 @@ erDiagram
     INVOICE_AUDIT {
         uuid invoice_id PK
         char64 file_checksum "partial unique WHERE status <> failed"
-        varchar file_type "CHECK pdf|docx|png"
+        varchar file_type "CHECK pdf|docx|png|txt"
         varchar status "CHECK 7 workflow states"
         text raw_text "complete pre-translation text"
         text translated_text
@@ -150,8 +152,8 @@ PostgreSQL's official entrypoint executes scripts in `/docker-entrypoint-initdb.
 
 ### B. `integrations/pool.py` — Three Purpose-Built Connection Pools
 - **`agent` pool (`agent_app`, `search_path=audit`, `autocommit=False`):** Used by `repositories.py` so multi-table writes (`insert_ingested_invoice`, `save_report`, `insert_human_feedback`) commit atomically in one transaction.
-- **`checkpointer` pool (`agent_app`, `search_path=agent`, `autocommit=True`, `prepare_threshold=0`):** Configured specifically for LangGraph's `PostgresSaver`, which runs pipeline queries that require `autocommit=True` and disabled server-side prepared statements across pooled connections.
-- **`reader` pool (`audit_reader`, `search_path=audit`, `max_size=4`):** Used exclusively by the Text-to-SQL agent (`agents/rag_agents/sql_tool.py`).
+- **`checkpointer` pool (`agent_app`, `search_path=agent`, `autocommit=True`, `prepare_threshold=0`):** Configured for LangGraph's `PostgresSaver` **and** shared by `a2a_servers/common/task_store.py` (`PostgresA2ATaskStore` / `PostgresA2APushConfigStore`) to store durable A2A tasks, ordered SSE events, and hashed push webhook configs in `agent.a2a_*` using native `psycopg` (zero SQLAlchemy dependency). See [A2A Protocol v1.0+ Guide](a2a_protocol.md#7-durable-postgresql-task-event--push-store-a2a_serverscommontask_storepy).
+- **`reader` pool (`audit_reader`, `search_path=audit`, `max_size=4`):** Used exclusively by the Text-to-SQL agent (`core_agents/rag_agents/sql_tool.py`).
 - Calling any getter before `init_pools()` raises `RuntimeError("init_pools() was not called")` (fail-fast guard).
 
 ### C. `integrations/repositories.py` — The Single Audit SQL Module
@@ -165,22 +167,62 @@ PostgreSQL's official entrypoint executes scripts in `/docker-entrypoint-initdb.
 - `with invoice_lock(invoice_id):` acquires a non-blocking PostgreSQL session advisory lock using `pg_try_advisory_lock(hashtextextended('invoice:<id>', 0))`.
 - If a reviewer double-clicks **Approve** or two API calls target the same invoice at the exact same moment, the second request immediately raises `InvoiceBusyError` (HTTP `409`) instead of corrupting workflow state—and the `finally:` block always runs `pg_advisory_unlock(...)` cleanly.
 
-### E. Corporate Log Collection & Database Telemetry (`logs/postgres/`)
+### E. Structured Log Collection & Database Telemetry (`logs/postgres/`)
 - PostgreSQL 16 writes startup, `initdb`, checkpoint, warning, and error events strictly to container stdout/stderr (Spec 8.1).
-- On `docker compose up -d`, `integrations/log_collector.py` automatically parses PostgreSQL's native timestamp/PID/severity lines into the unified corporate schema (`postgres.server`, `postgres.checkpoint`, `postgres.initdb`) alongside concise read-only telemetry (`db`, `size`, active/total `conns`, `audit_invoices`, `audit_reports`, `audit_feedback`), streaming in real time into **`logs/postgres/<YYYY-MM-DD_HH-MM-SS>.log`** and **`logs/system/<YYYY-MM-DD_HH-MM-SS>.log`** (see [Logging & Real-Time Observability](logging_and_observability.md)).
+- On `docker compose up -d`, `integrations/log_collector.py` automatically parses PostgreSQL's native timestamp/PID/severity lines into the unified log schema (`postgres.server`, `postgres.checkpoint`, `postgres.initdb`) alongside concise read-only telemetry (`db`, `size`, active/total `conns`, `audit_invoices`, `audit_reports`, `audit_feedback`), streaming in real time into **`logs/postgres/<YYYY-MM-DD_HH-MM-SS>.log`** and **`logs/system/<YYYY-MM-DD_HH-MM-SS>.log`** (see [Logging & Real-Time Observability](logging_and_observability.md)).
 
 ---
 
 ## 6. Configuration & Failure Handling
 
-| Environment Variable | Default | Purpose |
-|---|---|---|
-| `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | `postgres` / `5432` / *(required)* | Target database server and name. |
-| `POSTGRES_SUPERUSER` / `POSTGRES_SUPERUSER_PASSWORD` | *(required in `.env`)* | Used ONLY by the `postgres` container during `initdb` (never passed to `agent`, `mock-erp`, or `streamlit-ui`). |
-| `AGENT_DB_USER` / `AGENT_DB_PASSWORD` | *(required)* | Role credentials for `agent` + LangGraph checkpointer (`SecretStr` masked in Python). |
-| `ERP_DB_USER` / `ERP_DB_PASSWORD` | *(required)* | Role credentials for `mock-erp` only. |
-| `READER_DB_USER` / `READER_DB_PASSWORD` | *(required)* | Role credentials for `streamlit-ui` and Text-to-SQL only. |
-| `DB_POOL_MIN` / `DB_POOL_MAX` | `1` / `10` | Sizing for `agent` and `checkpointer` connection pools (`reader` capped at `4`). |
+### `.env` Variables — Sample Values & How to Fill Each
+
+| Environment Variable | Default | Sample `.env` Value | What It Is For & How to Fill It |
+|---|---|---|---|
+| `POSTGRES_DB` | *(required)* | `invoice_auditor` | **Database name** containing all 3 schemas (`agent`, `erp`, `audit`). Set once before first `docker compose up` (changing it later requires `docker compose down -v`). |
+| `POSTGRES_SUPERUSER` | *(required)* | `postgres` | **Bootstrap superuser name** used **only** by the `postgres` container during `initdb` to create schemas and least-privilege roles. Never passed to `agent`, `mock-erp`, or `streamlit-ui`. |
+| `POSTGRES_SUPERUSER_PASSWORD` | *(required)* | `change-me-superuser` *(use strong 20+ char secret)* | **Bootstrap superuser password.** Pick a unique strong password in `.env`; never reuse it for app roles. |
+| `AGENT_DB_USER` | *(required)* | `agent_app` | **App role for `agent`** — read/write on `audit.*`, owns `agent.*` (LangGraph checkpoints + A2A tables), and has **zero access** to `erp.*` (Spec 3.4 boundary). |
+| `AGENT_DB_PASSWORD` | *(required)* | `change-me-agent` | **Password for `AGENT_DB_USER` (`SecretStr`).** Special chars (`@`, `:`, `/`, `#`) are automatically URL-encoded by `config.py`. |
+| `ERP_DB_USER` | *(required)* | `erp_service` | **Read-only ERP role for `mock-erp`** — `SELECT`-only on `erp.*` tables (`vendors`, `skus`, `purchase_orders`, `po_line_items`). |
+| `ERP_DB_PASSWORD` | *(required)* | `change-me-erp` | **Password for `ERP_DB_USER`.** Passed strictly to `mock-erp` in `compose.yaml`. |
+| `READER_DB_USER` | *(required)* | `audit_reader` | **Read-only audit role for `streamlit-ui` and Text-to-SQL** — `SELECT`-only on `audit.*` with `default_transaction_read_only=on` and `statement_timeout='5s'`. |
+| `READER_DB_PASSWORD` | *(required)* | `change-me-reader` | **Password for `READER_DB_USER` (`SecretStr`).** |
+| `POSTGRES_HOST` | `postgres` | `postgres` *(container)* / `127.0.0.1` *(host tests)* | **PostgreSQL hostname.** `compose.yaml` injects `postgres` automatically on `audit-net`; override only when pointing to external RDS or running local host scripts. |
+| `POSTGRES_PORT` | `5432` | `5432` | **PostgreSQL TCP port.** Leave `5432` inside Compose. |
+| `DB_POOL_MIN` / `DB_POOL_MAX` | `1` / `10` | `1` / `10` | **psycopg3 pool bounds** for `agent` and `checkpointer` pools (`reader` pool is capped at `4`). Raise `DB_POOL_MAX` to `20`–`30` if raising `MAX_CONCURRENT_INVOICES` or `EMAIL_MAX_WORKERS`. |
+
+**Sample `.env` Block:**
+```dotenv
+POSTGRES_DB=invoice_auditor
+POSTGRES_SUPERUSER=postgres
+POSTGRES_SUPERUSER_PASSWORD=replace-with-strong-superuser-password
+AGENT_DB_USER=agent_app
+AGENT_DB_PASSWORD=replace-with-strong-agent-password
+ERP_DB_USER=erp_service
+ERP_DB_PASSWORD=replace-with-strong-erp-password
+READER_DB_USER=audit_reader
+READER_DB_PASSWORD=replace-with-strong-reader-password
+```
+
+### Setup Steps: First-Time Database Provisioning & Credential Rotation
+
+PostgreSQL 16 runs inside the Compose stack and initializes all 3 schemas (`agent`, `erp`, `audit`), all 3 least-privilege roles, triggers, and ERP seed data automatically via `deploy/postgres/initdb/*.sh` on first boot.
+
+1. **Generate 4 distinct strong passwords** (one each for `POSTGRES_SUPERUSER_PASSWORD`, `AGENT_DB_PASSWORD`, `ERP_DB_PASSWORD`, `READER_DB_PASSWORD`):
+   ```bash
+   for k in POSTGRES_SUPERUSER AGENT_DB ERP_DB READER_DB; do echo "${k}_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=')"; done
+   ```
+2. **Paste them into `.env`** before running your first `docker compose up -d`.
+3. **Start the stack & verify:**
+   ```bash
+   docker compose up -d postgres
+   docker compose exec postgres pg_isready -U "$POSTGRES_SUPERUSER" -d "$POSTGRES_DB"
+   ```
+4. **Changing passwords after initial boot:** PostgreSQL's `initdb` scripts execute **only** when `pgdata` is empty.
+   - **Dev / clean reset (destroys existing DB data):** `docker compose down -v && docker compose up -d`
+   - **Production / zero-data-loss password rotation:** Update passwords inside PostgreSQL with `ALTER ROLE <user> WITH PASSWORD '<new>';`, update `.env` (or your secrets manager), and recreate `agent`, `mock-erp`, and `streamlit-ui` (`docker compose up -d --force-recreate agent mock-erp streamlit-ui`).
+5. **External Managed PostgreSQL (e.g., AWS RDS / Cloud SQL):** Set `POSTGRES_HOST=<rds-endpoint>`, `POSTGRES_PORT=5432`, and run `deploy/postgres/initdb/{00_roles.sh,10_erp_schema.sql,15_erp_seed.sh,20_audit_schema.sql,90_grants.sh}` once during provisioning.
 
 | Edge Case / Failure Scenario | Exact Database Behavior |
 |---|---|
@@ -230,8 +272,41 @@ PostgreSQL's official entrypoint executes scripts in `/docker-entrypoint-initdb.
 2026-11-20 04:55:32 | INFO    | test_postgres_live | PASS [7/7]: All 6 Streamlit dashboard SQL queries executed cleanly as audit_reader
 ```
 
-### How to Run
+### Manual Verification & Copy-Paste Commands
+
+| Endpoint | Purpose |
+|---|---|
+| `postgresql://localhost:5432/${POSTGRES_DB}` | PostgreSQL 16 system of record (`audit`, `erp`, and `agent` schemas + least-privilege roles `agent_app`, `erp_service`, `audit_reader`) |
+
+```bash
+# Load .env variables into your current shell for psql commands
+set -a; source .env; set +a
+
+# 1. Verify schemas, ERP seed counts & audited invoice summary view
+docker compose exec -T postgres psql -U "$POSTGRES_SUPERUSER" -d "$POSTGRES_DB" -c "\dn"
+docker compose exec -T postgres psql -U "$ERP_DB_USER" -d "$POSTGRES_DB" \
+  -c "SELECT 'vendors' AS tbl, count(*) FROM erp.vendors UNION ALL SELECT 'skus', count(*) FROM erp.skus UNION ALL SELECT 'purchase_orders', count(*) FROM erp.purchase_orders;"
+docker compose exec -T postgres psql -U "$READER_DB_USER" -d "$POSTGRES_DB" \
+  -c "SELECT invoice_id, invoice_no, vendor_name, status, recommendation FROM audit.v_invoice_summary LIMIT 10;"
+
+# 2. Verify least-privilege boundaries (both commands below MUST fail with permission/read-only error)
+docker compose exec -T postgres psql -U "$AGENT_DB_USER" -d "$POSTGRES_DB" -c "SELECT * FROM erp.vendors LIMIT 1;"
+docker compose exec -T postgres psql -U "$READER_DB_USER" -d "$POSTGRES_DB" -c "DELETE FROM audit.invoice_audit;"
+```
+
+### How to Run Automated Tests
 
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_postgres_schema.py tests/integration/test_postgres_live.py -v
 ```
+
+---
+
+## 8. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Versioned Schema Migrations** | Schemas initialize once via `deploy/postgres/initdb/*.sql` on an empty volume. | Adopt Alembic or Flyway migrations for zero-downtime incremental DDL upgrades on existing databases. |
+| **Automated Backups & PITR** | Relies on Docker named volume `pgdata` with no automated off-host snapshot job. | Add scheduled `pg_dump` / WAL archiving (`pgBackRest` or managed RDS automated snapshots) with restore drill verification. |
+| **TLS & Connection Pooling** | Connects over plain TCP inside `audit-net` with per-process `psycopg_pool`. | Enforce `sslmode=require` in production and add PgBouncer when scaling `agent` and `streamlit-ui` horizontally. |
+| **Checkpoint & Task Retention Pruning** | `agent.checkpoints` and `agent.a2a_*` rows grow unbounded across long-running deployments. | Add a periodic cleanup job to archive or prune completed A2A tasks/checkpoints older than `A2A_TASK_RETENTION_HOURS`. |

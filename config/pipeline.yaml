@@ -1,5 +1,5 @@
 # Pipeline settings that are NOT business rules (business rules live in
-# rules.yaml, which is the file provided with the capstone and is used as-is).
+# rules.yaml, which is the primary business rules file used as-is).
 # Both files are validated at agent startup; a typo stops the agent with a
 # clear error.
 
@@ -26,13 +26,18 @@ check_actions:
   no_line_items: manual_review
   invalid_dates: flag                # due date before invoice date, invoice date in the future
   tax_missing: flag                  # no tax on the invoice although the SKUs carry GST
+  prompt_injection_detected: manual_review  # indirect prompt injection in invoice/email
+  invisible_text_detected: flag             # hidden Unicode/bidi control characters stripped
+  translation_fidelity_drift: flag          # numeric or business-ID drift during translation
 
 # Absolute rounding tolerance for internal arithmetic
 # (qty x unit_price = total, sum(lines) = subtotal, subtotal + tax = total).
 arithmetic_abs_tolerance: 0.05
 
 ocr:
-  min_confidence: 60          # mean Tesseract word confidence (0-100)
+  min_confidence: 60              # mean Tesseract word confidence (0-100)
+  vision_fallback_enabled: true   # invoke LLM_VISION_MODEL on scanned pages when Tesseract fails or confidence < min_confidence
+  vision_max_image_dim: 1600      # resize long edge (px) before encoding image for multimodal vision
 
 language:
   english_min_confidence: 0.90   # below this, translate even if detected as English
@@ -52,6 +57,17 @@ validation_llm:
     - flag
     - manual_review
 
+# High-throughput email invoice intake policy (used by core_agents/email_ingestion.py)
+email_ingestion:
+  intake_mode: fast                      # fast (zero-LLM sub-ms hot path) | llm (full extraction+parse pre-check)
+  qualification_mode: standard           # standard (spec-aligned HITL) | strict (all rules.yaml header fields)
+  min_inline_image_bytes: 15360          # 15 KB: skip tiny inline signature logos / tracking pixels
+  max_body_chars: 30000                  # cap email body length before processing
+  precomputed_cache_ttl_seconds: 600     # disposable Redis TTL (0 disables)
+  retry_base_backoff_seconds: 30         # exponential backoff base for transient errors
+  retry_max_backoff_seconds: 3600        # max backoff cap (1 hour)
+  ignore_auto_submitted: true            # skip OOO/bounce emails when no invoice attachment exists
+
 rag:
   chunk_size: 800
   chunk_overlap: 120
@@ -70,4 +86,47 @@ rag:
     faithfulness_min: 0.70
     answer_relevancy_min: 0.70
     context_relevance_min: 0.50
-    max_attempts: 2           # total generation attempts including the first
+    overall_avg_min: 0.70     # Spec 3.6: overall RAG Triad average must exceed 0.70
+    max_attempts: 3           # Spec 3.6: up to 3 total retrieval/generation retries
+
+# Responsible AI (RAI) Guardrails — lowest-latency hybrid defense
+# (Lakera Guard perimeter + Guardrails AI output/domain layer + deterministic <2 ms local scanners).
+guardrails:
+  enabled: true
+  policy_version: v2
+  cache_ttl_seconds: 3600                    # Redis cache TTL for guardrail verdicts (0 disables)
+  lakera:
+    enabled: true                            # auto-falls back to local scanners if key unset/unreachable
+    timeout_seconds: 2.5
+    min_detection_level: l3_likely           # ignore l4_less_likely false positives under Lakera default policy
+    block_on_categories:
+      - prompt_attack
+      - moderated_content
+  invisible_text:
+    enabled: true
+    flag_threshold: 3                        # flag discrepancy if >= N hidden/bidi chars stripped
+  pii:
+    mode: mask_output                        # off | log | mask_output | mask_prompt_and_output
+    entities:
+      - iban
+      - bank_account
+      - credit_card
+      - ssn
+      - email_address
+      - phone_number
+    allow_business_ids: true                 # never redact INV-*, PO-*, VEND-*, SKU-*, RE-*, FAC-*
+  secrets:
+    enabled: true
+    redact_prompts: true
+    redact_outputs: true
+  topical_chat:
+    enabled: true                            # refuse clearly non-audit queries on POST /query & A2A RAG
+  financial_grounding:
+    enabled: true                            # verify invoice/PO/SKU/monetary figures in RAG/SQL answers
+    strict_fail_to_retry: true
+  translation_fidelity:
+    enabled: true                            # verify numbers & identifiers survive translation
+  token_limits:
+    max_input_chars_default: 24000
+    max_input_chars_query: 16000
+    max_output_tokens_default: 4096

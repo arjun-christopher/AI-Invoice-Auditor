@@ -9,10 +9,12 @@
 # checkout) `-u` would leak into the postgres entrypoint and break it.
 set -eo pipefail
 
+# Fail fast if any required role credential environment variable is unset or empty.
 : "${AGENT_DB_USER:?}" "${AGENT_DB_PASSWORD:?}"
 : "${ERP_DB_USER:?}" "${ERP_DB_PASSWORD:?}"
 : "${READER_DB_USER:?}" "${READER_DB_PASSWORD:?}"
 
+# Create login roles, lock down public, create schemas, and configure search_path/read-only defaults.
 psql -v ON_ERROR_STOP=1 \
      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
      -v agent_user="$AGENT_DB_USER"   -v agent_pw="$AGENT_DB_PASSWORD" \

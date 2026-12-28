@@ -8,6 +8,7 @@
 # checkout) `-u` would leak into the postgres entrypoint and break it.
 set -eo pipefail
 
+# Apply least-privilege table/sequence grants across erp and audit schemas via psql variables.
 psql -v ON_ERROR_STOP=1 \
      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
      -v agent_user="$AGENT_DB_USER" \

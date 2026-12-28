@@ -1,6 +1,6 @@
 # =============================================================
 # Persona: Invoice Data Validation Auditor
-# Used by: agents/data_validation.py (review_invoice_data_with_llm)
+# Used by: core_agents/data_validation.py (review_invoice_data_with_llm)
 # =============================================================
 
 name: "Invoice Data Validation Auditor"

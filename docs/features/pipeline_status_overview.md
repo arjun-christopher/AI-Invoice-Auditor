@@ -14,7 +14,7 @@ FROM audit.invoice_audit
 GROUP BY status;
 ```
 
-The six displayed KPI cards map directly to `InvoiceStatus` enum values in `agents/domain.py`:
+The six displayed KPI cards map directly to `InvoiceStatus` enum values in `core_agents/domain.py`:
 
 | Dashboard Card | DB `status` Value | Category | Can Be Re-Validated from **Documents**? |
 |---|---|---|---|
@@ -110,13 +110,13 @@ stateDiagram-v2
 ### 6. Failed (`failed`)
 - **Set by:** `workflows/ingestion/nodes.py → handle_failure()` (`repo.insert_failed_invoice(state)`), catching any unhandled exception inside the `@guarded(...)` ingestion nodes and moving the source file to `data/failed/`.
 - **Scenarios when it occurs:** Processing failed **during ingestion** before the invoice could be committed as `extracted`:
-  1. **`extract_pdf` / `extract_docx` / `extract_image`** — corrupt or password-protected PDF, malformed DOCX archive, unreadable PNG, or Tesseract OCR failure.
+  1. **`extract_pdf` / `extract_docx` / `extract_image` / `extract_text`** — corrupt or password-protected PDF, malformed DOCX archive, unreadable PNG / Tesseract OCR failure, or blank/binary TXT file.
   2. **`detect_language`** — language detection failure (e.g., blank or completely unreadable scan with no extractable text).
   3. **`translate`** — AWS Bedrock / LiteLLM error (invalid credentials, throttling, timeout, or all fallback models unavailable) while translating a non-English invoice.
   4. **`parse_structured`** — LLM structured parsing failure or invalid JSON/schema output.
   5. **`check_duplicate` / `persist_ingestion`** — PostgreSQL error during checksum lookup or commit.
   6. **`compute_checksum` (pre-checksum edge case)** — unsupported extension, empty (`0`-byte) file, or file larger than `MAX_FILE_SIZE_MB` (`50 MB`). Because this fails before `file_type` and `checksum` exist, `handle_failure()` logs an event in `audit.file_events` (`event='failed'`) and moves the file to `data/failed/` without creating an `audit.invoice_audit` row (so it does not increment the Dashboard `Failed` card).
-- **Next step:** Open the invoice on the **Documents** page to review `error_step` and `error_message` (any partial extracted text is preserved), fix the source file or service issue, and re-upload.
+- **Next step:** Open the invoice on the **Documents** page to review `error_step` and `error_message` (any partial extracted text and the archived `data/failed/` document are preserved), fix the source file or backend/LLM issue, and **re-upload the exact same file**. Because `status = 'failed'` is excluded from the active checksum uniqueness guard (`ux_invoice_checksum_active`), the re-uploaded file is **not** treated as a duplicate and runs full ingestion + validation again as a fresh invoice (while keeping the earlier failed attempt in the audit trail). Once the re-upload succeeds, any later re-upload of that file is treated as a duplicate.
 
 ---
 

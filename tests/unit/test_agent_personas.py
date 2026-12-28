@@ -18,10 +18,10 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from agents import business_validation, data_validation, parsing, reporting, translation
-from agents.domain import Action, EmailMetadata, ExtractedInvoice
-from agents.rag_agents import rag, sql_tool
-from agents.rag_agents.ragas_adapter import GatewayRagasLLM
+from core_agents import business_validation, data_validation, parsing, reporting, translation
+from core_agents.domain import Action, EmailMetadata, ExtractedInvoice
+from core_agents.rag_agents import rag, sql_tool
+from core_agents.rag_agents.ragas_adapter import GatewayRagasLLM
 from config import prompts
 from config.rules import load_pipeline, load_rules
 from integrations import llm
@@ -33,17 +33,18 @@ log = logging.getLogger("test_agent_personas")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture persona test and core agent logger output to a module log file."""
     with capture_logs_to(
         __file__,
         logger_names=(
             "test_agent_personas",
-            "agents.translation",
-            "agents.parsing",
-            "agents.data_validation",
-            "agents.business_validation",
-            "agents.reporting",
-            "agents.rag_agents.rag",
-            "agents.rag_agents.sql_tool",
+            "core_agents.translation",
+            "core_agents.parsing",
+            "core_agents.data_validation",
+            "core_agents.business_validation",
+            "core_agents.reporting",
+            "core_agents.rag_agents.rag",
+            "core_agents.rag_agents.sql_tool",
         ),
     ) as path:
         log.info("=== START: Agent-to-Persona Wiring Unit Tests (11 LLM Agents) ===")
@@ -53,6 +54,7 @@ def _grouped_log():
 
 def _record_call(calls: list[dict[str, Any]], kind: str, prompt: str, *, model: str,
                  system: str | None = None, **kwargs: Any) -> None:
+    """Append an intercepted LLM call record to calls and log a prompt preview."""
     calls.append({"kind": kind, "prompt": prompt, "model": model, "system": system, **kwargs})
     log.info(
         "Captured llm.%s | model=%s | system_present=%s (%d chars) | prompt_preview=%s",
@@ -61,7 +63,12 @@ def _record_call(calls: list[dict[str, Any]], kind: str, prompt: str, *, model: 
 
 
 def test_translation_agent_uses_translator_persona_and_preserves_on_retry(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [1/9] Testing agents.translation.translate_to_english (translator.yaml) ---")
+    """Verify translate_to_english sends translator.yaml on initial and retry calls.
+
+    Forces a retry by returning an empty translation on the first stubbed LLM call and
+    asserts both attempts carry the translator system persona and parse the retry result.
+    """
+    log.info("--- [1/9] Testing core_agents.translation.translate_to_english (translator.yaml) ---")
     calls: list[dict[str, Any]] = []
     attempts = {"n": 0}
 
@@ -90,7 +97,12 @@ def test_translation_agent_uses_translator_persona_and_preserves_on_retry(monkey
 
 
 def test_parsing_agent_uses_invoice_parser_persona_and_preserves_on_retry(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [2/11] Testing agents.parsing.parse_invoice (invoice_parser.yaml) ---")
+    """Verify parse_invoice sends invoice_parser.yaml across validation retries.
+
+    Returns an invalid payload on the first call to trigger a retry, then returns
+    CLEAN_INVOICE and confirms both calls include the invoice_parser system persona.
+    """
+    log.info("--- [2/11] Testing core_agents.parsing.parse_invoice (invoice_parser.yaml) ---")
     calls: list[dict[str, Any]] = []
     attempts = {"n": 0}
 
@@ -116,7 +128,12 @@ def test_parsing_agent_uses_invoice_parser_persona_and_preserves_on_retry(monkey
 
 
 def test_reporting_agent_uses_report_summarizer_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [3/9] Testing agents.reporting.summarize (report_summarizer.yaml) ---")
+    """Verify reporting.summarize sends report_summarizer.yaml as the system message.
+
+    Stubs llm.complete and checks that the persona is passed in system without being
+    duplicated inside the user prompt body.
+    """
+    log.info("--- [3/9] Testing core_agents.reporting.summarize (report_summarizer.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> str:
@@ -142,7 +159,12 @@ def test_reporting_agent_uses_report_summarizer_persona(monkeypatch: pytest.Monk
 
 
 def test_query_router_uses_query_router_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [4/9] Testing agents.rag_agents.rag.classify_question (query_router.yaml) ---")
+    """Verify rag.classify_question sends query_router.yaml when invoking the LLM.
+
+    Uses a question that bypasses regex shortcuts so llm.complete_json is called, then
+    checks the system persona and returned route/reason pair.
+    """
+    log.info("--- [4/9] Testing core_agents.rag_agents.rag.classify_question (query_router.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete_json(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> dict[str, Any]:
@@ -162,7 +184,12 @@ def test_query_router_uses_query_router_persona(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_sql_tool_uses_sql_analyst_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [5/9] Testing agents.rag_agents.sql_tool.generate_sql (sql_analyst.yaml) ---")
+    """Verify sql_tool.generate_sql uses sql_analyst.yaml and produces valid SQL.
+
+    Intercepts llm.complete_json to assert the system persona, then passes the generated
+    SELECT statement through sql_tool.validate_sql to confirm LIMIT wrapping.
+    """
+    log.info("--- [5/9] Testing core_agents.rag_agents.sql_tool.generate_sql (sql_analyst.yaml) ---")
     calls: list[dict[str, Any]] = []
     generated = "SELECT invoice_no, total_amount, currency FROM audit.v_invoice_summary WHERE status = 'approved'"
 
@@ -183,7 +210,12 @@ def test_sql_tool_uses_sql_analyst_persona(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_sql_answer_uses_sql_answer_analyst_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [6/9] Testing agents.rag_agents.rag.answer_from_rows (sql_answer_analyst.yaml) ---")
+    """Verify rag.answer_from_rows uses sql_answer_analyst.yaml without duplication.
+
+    Stubs llm.complete with a formatted summary string and confirms the persona is sent
+    in system and omitted from the prompt body.
+    """
+    log.info("--- [6/9] Testing core_agents.rag_agents.rag.answer_from_rows (sql_answer_analyst.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> str:
@@ -207,7 +239,12 @@ def test_sql_answer_uses_sql_answer_analyst_persona(monkeypatch: pytest.MonkeyPa
 
 
 def test_rag_answer_uses_rag_auditor_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [7/9] Testing agents.rag_agents.rag.answer_from_context (rag_auditor.yaml) ---")
+    """Verify rag.answer_from_context uses rag_auditor.yaml and skips empty context.
+
+    Checks system persona delivery, citation cleanup in the returned answer, and that
+    whitespace-only context returns rag.NOT_FOUND without calling the LLM.
+    """
+    log.info("--- [7/9] Testing core_agents.rag_agents.rag.answer_from_context (rag_auditor.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> str:
@@ -229,7 +266,12 @@ def test_rag_answer_uses_rag_auditor_persona(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_query_rewriter_uses_query_rewriter_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [8/9] Testing agents.rag_agents.rag.rewrite_query (query_rewriter.yaml) ---")
+    """Verify rag.rewrite_query sends query_rewriter.yaml and returns the new query.
+
+    Stubs llm.complete_json to return an expanded search query and asserts the expected
+    system persona is attached.
+    """
+    log.info("--- [8/9] Testing core_agents.rag_agents.rag.rewrite_query (query_rewriter.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete_json(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> dict[str, Any]:
@@ -247,7 +289,12 @@ def test_query_rewriter_uses_query_rewriter_persona(monkeypatch: pytest.MonkeyPa
 
 
 def test_ragas_adapter_uses_reflection_judge_persona_and_preserves_on_retry(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [9/9] Testing agents.rag_agents.ragas_adapter.GatewayRagasLLM (reflection_judge.yaml) ---")
+    """Verify GatewayRagasLLM sends reflection_judge.yaml across schema retries.
+
+    Returns a schema-invalid payload on attempt 1 to trigger a Pydantic retry, then
+    confirms both LLM calls include reflection_judge and return a parsed DummyVerdict.
+    """
+    log.info("--- [9/9] Testing core_agents.rag_agents.ragas_adapter.GatewayRagasLLM (reflection_judge.yaml) ---")
     calls: list[dict[str, Any]] = []
     attempts = {"n": 0}
 
@@ -275,7 +322,12 @@ def test_ragas_adapter_uses_reflection_judge_persona_and_preserves_on_retry(monk
 
 
 def test_data_validation_agent_uses_data_validator_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [10/11] Testing agents.data_validation.validate_invoice_data (data_validator.yaml) ---")
+    """Verify validate_invoice_data sends data_validator.yaml and parses LLM findings.
+
+    Runs data validation on CLEAN_INVOICE with a stubbed LLM finding and confirms the
+    system persona is passed without prompt duplication and mapped to Action.FLAG.
+    """
+    log.info("--- [10/11] Testing core_agents.data_validation.validate_invoice_data (data_validator.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete_json(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> dict[str, Any]:
@@ -313,7 +365,12 @@ def test_data_validation_agent_uses_data_validator_persona(monkeypatch: pytest.M
 
 
 def test_business_validation_agent_uses_business_validator_persona(monkeypatch: pytest.MonkeyPatch):
-    log.info("--- [11/11] Testing agents.business_validation.validate_against_erp (business_validator.yaml) ---")
+    """Verify validate_against_erp sends business_validator.yaml and parses findings.
+
+    Uses an in-memory ERP stub and stubbed LLM response to confirm the system persona
+    is sent without prompt duplication and the finding maps to Action.MANUAL_REVIEW.
+    """
+    log.info("--- [11/11] Testing core_agents.business_validation.validate_against_erp (business_validator.yaml) ---")
     calls: list[dict[str, Any]] = []
 
     def fake_complete_json(prompt: str, *, model: str, system: str | None = None, **kw: Any) -> dict[str, Any]:

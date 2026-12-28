@@ -25,6 +25,7 @@ QFAIL = "query_failed"
 
 
 def build_query_graph():
+    """Compile the query LangGraph subgraph handling cache lookup, SQL generation, and RAG fallback."""
     g = StateGraph(QueryState)
     for name in ("prepare_query", "check_cache", "route_query", "generate_sql", "execute_sql",
                  "answer_from_sql", "retrieve", "augment", "generate", "reflect", "rewrite_query",

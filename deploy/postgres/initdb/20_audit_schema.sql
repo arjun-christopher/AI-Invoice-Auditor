@@ -16,7 +16,7 @@ CREATE TABLE audit.invoice_audit (
     file_path               TEXT          NOT NULL,          -- current location on the volume
     file_checksum           CHAR(64)      NOT NULL,          -- blake3 of the content
     file_size_bytes         BIGINT,
-    file_type               VARCHAR(8)    NOT NULL CHECK (file_type IN ('pdf', 'docx', 'png')),
+    file_type               VARCHAR(8)    NOT NULL CHECK (file_type IN ('pdf', 'docx', 'png', 'txt')),
     status                  VARCHAR(32)   NOT NULL CHECK (status IN (
                                 'extracted', 'awaiting_review', 'approved', 'rejected',
                                 'auto_rejected', 'validation_error', 'failed')),
@@ -196,6 +196,60 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_invoice_touch BEFORE UPDATE ON audit.invoice_audit
+    FOR EACH ROW EXECUTE FUNCTION audit.touch_updated_at();
+
+-- Durable email ingestion audit & retry tracking (written only by agent_app).
+-- No raw email bodies, credentials, or binary attachments are stored here (Spec 6.1).
+CREATE TABLE IF NOT EXISTS audit.email_messages (
+    id                  BIGSERIAL    PRIMARY KEY,
+    provider            VARCHAR(32)  NOT NULL CHECK (provider IN ('imap', 'webhook')),
+    account_id          VARCHAR(128) NOT NULL DEFAULT 'default',
+    source_id           TEXT         NOT NULL UNIQUE,
+    message_id          TEXT,
+    uid                 VARCHAR(64),
+    folder              VARCHAR(128),
+    sender              TEXT,
+    subject             TEXT,
+    received_at         TIMESTAMPTZ,
+    status              VARCHAR(32)  NOT NULL CHECK (status IN (
+                            'processing', 'processed', 'duplicate',
+                            'discarded', 'transient_error', 'retry_exhausted')),
+    discard_reason      TEXT,
+    saved_checksums     JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    saved_paths         JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    duplicate_checksums JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    attempt_count       INTEGER      NOT NULL DEFAULT 1,
+    last_error_code     VARCHAR(64),
+    last_error_message  TEXT,
+    next_retry_at       TIMESTAMPTZ,
+    acknowledged_at     TIMESTAMPTZ,
+    first_seen_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_email_messages_message_id
+    ON audit.email_messages (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_email_messages_status_retry
+    ON audit.email_messages (status, next_retry_at);
+CREATE INDEX IF NOT EXISTS ix_email_messages_account
+    ON audit.email_messages (account_id, updated_at DESC);
+
+CREATE TRIGGER trg_email_messages_touch BEFORE UPDATE ON audit.email_messages
+    FOR EACH ROW EXECUTE FUNCTION audit.touch_updated_at();
+
+-- Per-account IMAP UID watermark for fast incremental burst fetching (zero secrets stored).
+CREATE TABLE IF NOT EXISTS audit.email_watermarks (
+    account_id          VARCHAR(128) NOT NULL,
+    folder              VARCHAR(128) NOT NULL,
+    uidvalidity         VARCHAR(64)  NOT NULL DEFAULT '',
+    last_uid            BIGINT       NOT NULL DEFAULT 0,
+    total_fetched       BIGINT       NOT NULL DEFAULT 0,
+    total_processed     BIGINT       NOT NULL DEFAULT 0,
+    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, folder)
+);
+
+CREATE TRIGGER trg_email_watermarks_touch BEFORE UPDATE ON audit.email_watermarks
     FOR EACH ROW EXECUTE FUNCTION audit.touch_updated_at();
 
 -- One row per invoice with its latest report: used by the dashboard and SQL route.

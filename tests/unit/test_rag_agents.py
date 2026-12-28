@@ -1,23 +1,23 @@
 """Unit tests for ALL RAG & Query Sub-Agents (Spec 3.6 & 5.1).
 
 Sub-services verified individually:
-  1. Indexing / Chunking Agent   (agents/rag_agents/chunking.py + workflows/indexing:
+  1. Indexing / Chunking Agent   (core_agents/rag_agents/chunking.py + workflows/indexing:
                                   dual invoice/report docs, deterministic uuid5 point_id,
                                   chunk overlap, reindex, index_failed isolation)
-  2. Query Router Agent          (agents/rag_agents/rag.py: regex SQL/RAG shortcuts,
+  2. Query Router Agent          (core_agents/rag_agents/rag.py: regex SQL/RAG shortcuts,
                                   LLM classification, fallback to RAG on LLM error)
-  3. Text-to-SQL & SQL Guard     (agents/rag_agents/sql_tool.py + rag.answer_from_rows:
+  3. Text-to-SQL & SQL Guard     (core_agents/rag_agents/sql_tool.py + rag.answer_from_rows:
                                   safe SELECT/CTE + LIMIT wrap, injection/write/schema
                                   blocks, READ ONLY txn + 5s timeout, _jsonable,
                                   SQL failure -> automatic RAG fallback)
-  4. Retrieval Agent             (agents/rag_agents/rag.py retrieve(): search_query embed
+  4. Retrieval Agent             (core_agents/rag_agents/rag.py retrieve(): search_query embed
                                   + Qdrant invoice_id & vendor filtering)
-  5. Augmentation Agent          (agents/rag_agents/rag.py rerank_and_build_context():
+  5. Augmentation Agent          (core_agents/rag_agents/rag.py rerank_and_build_context():
                                   deduplication, optional litellm.rerank, reranker error
                                   fallback to vector order, [n] citations)
-  6. Generation Agent            (agents/rag_agents/rag.py answer_from_context():
+  6. Generation Agent            (core_agents/rag_agents/rag.py answer_from_context():
                                   grounded generation + empty context NOT_FOUND short-circuit)
-  7. Reflection Agent & Rewriter (agents/rag_agents/rag.py reflect() & rewrite_query() +
+  7. Reflection Agent & Rewriter (core_agents/rag_agents/rag.py reflect() & rewrite_query() +
                                   ragas_adapter.py GatewayRagasLLM & GatewayRagasEmbeddings:
                                   RAG Triad pass/fail/NaN, disabled/error bypass,
                                   async adapters, retry -> low_confidence not cached)
@@ -39,9 +39,9 @@ import litellm
 import pytest
 from pydantic import BaseModel
 
-from agents.domain import RetrievedChunk, SourceType
-from agents.rag_agents import chunking, rag, sql_tool
-from agents.rag_agents.ragas_adapter import GatewayRagasEmbeddings, GatewayRagasLLM
+from core_agents.domain import RetrievedChunk, SourceType
+from core_agents.rag_agents import chunking, rag, sql_tool
+from core_agents.rag_agents.ragas_adapter import GatewayRagasEmbeddings, GatewayRagasLLM
 from config.config import get_settings
 from config.rules import load_pipeline
 from integrations import cache, llm, vector_store
@@ -55,12 +55,13 @@ log = logging.getLogger("test_rag_agents")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture module-scoped logs from RAG, SQL, indexing, and query loggers into a single file."""
     with capture_logs_to(
         __file__,
         logger_names=(
             "test_rag_agents",
-            "agents.rag_agents.rag",
-            "agents.rag_agents.sql_tool",
+            "core_agents.rag_agents.rag",
+            "core_agents.rag_agents.sql_tool",
             "workflows.indexing.nodes",
             "workflows.query.nodes",
         ),
@@ -72,6 +73,12 @@ def _grouped_log():
 
 # ------------------------------------------------------------------ 1. Indexing & Chunking
 def test_chunking_builds_invoice_and_report_docs_with_deterministic_ids():
+    """Verify build_documents and chunk_documents produce dual docs and stable uuid5 chunk IDs.
+
+    Builds invoice and report source documents from sample text and report metadata, chunks them
+    twice with identical parameters, and asserts that source types, metadata fields, and point IDs
+    match deterministically across runs.
+    """
     log.info("--- [1/10] Indexing/Chunking Agent: dual documents, overlap splitting, deterministic uuid5 IDs ---")
     inv_id = "11111111-2222-3333-4444-555555555555"
     report = {
@@ -110,10 +117,16 @@ def test_chunking_builds_invoice_and_report_docs_with_deterministic_ids():
 
 
 def test_indexing_subgraph_and_failure_isolation(env, make_file, monkeypatch: pytest.MonkeyPatch):
+    """Verify indexing errors do not revert a human approval and that runner.reindex recovers points.
+
+    Forces llm.embed to raise during submit_decision to confirm final_decision remains approved
+    while index_status is recorded as index_failed, then restores embeddings and checks that
+    runner.reindex repopulates Qdrant points from Postgres state.
+    """
     log.info("--- [2/10] Indexing Subgraph: full indexing + index_failed isolation + runner.reindex ---")
     _, repo, calls, _ = env
     inv_id = runner.ingest_file(make_file("idx.pdf", b"idx-bytes"))["invoice_id"]
-    from agents.domain import HumanDecision
+    from core_agents.domain import HumanDecision
 
     # Force embedding error during initial indexing -> final decision MUST still stand as approved!
     monkeypatch.setattr(llm, "embed", lambda texts, input_type: (_ for _ in ()).throw(RuntimeError("Bedrock embed down")))
@@ -135,6 +148,11 @@ def test_indexing_subgraph_and_failure_isolation(env, make_file, monkeypatch: py
 
 # ------------------------------------------------------------------ 2. Query Router Agent
 def test_query_router_regex_shortcuts_llm_and_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Verify classify_question regex fast paths, LLM routing for ambiguous queries, and RAG fallback.
+
+    Stubs llm.complete_json to count invocations and simulate a timeout, confirming that regex-matched
+    queries skip the LLM, ambiguous queries delegate to it, and exceptions fall back to the rag route.
+    """
     log.info("--- [3/10] Query Router Agent: regex shortcuts, LLM routing, and error fallback ---")
     llm_called = {"n": 0}
 
@@ -163,6 +181,12 @@ def test_query_router_regex_shortcuts_llm_and_fallback(monkeypatch: pytest.Monke
 
 # ------------------------------------------------------------------ 3. Text-to-SQL & SQL Guard
 def test_sql_guard_whitelist_and_injection_defense():
+    """Verify validate_sql wraps allowed SELECT/CTE queries with LIMIT and rejects unsafe SQL.
+
+    Tests whitelisted audit views/tables and CTEs against max_rows wrapping, and asserts that
+    multi-statement SQL, comments, DDL/DML, non-whitelisted tables, pg_sleep, SELECT INTO, and COPY
+    all raise UnsafeSQLError.
+    """
     log.info("--- [4/10] Text-to-SQL Guard: whitelisted relations, CTEs, and injection defense ---")
     safe_queries = [
         "SELECT count(*) FROM audit.v_invoice_summary WHERE status = 'approved'",
@@ -200,6 +224,11 @@ def test_sql_guard_whitelist_and_injection_defense():
 
 
 def test_sql_run_readonly_enforces_read_only_txn_and_jsonable(monkeypatch: pytest.MonkeyPatch):
+    """Verify run_readonly applies a read-only transaction, 5s timeout, LIMIT, and JSON conversion.
+
+    Replaces get_reader_pool with an in-memory fake pool that records executed SQL statements and
+    returns Decimal and date values, checking statement order and string serialization in output rows.
+    """
     log.info("--- [5/10] sql_tool.run_readonly sets READ ONLY transaction, 5s timeout, and JSON-safe values ---")
     executed: list[str] = []
 
@@ -233,6 +262,12 @@ def test_sql_run_readonly_enforces_read_only_txn_and_jsonable(monkeypatch: pytes
 
 # ------------------------------------------------------------------ 4. Retrieval Agent
 def test_retrieval_agent_embeds_query_and_filters_qdrant(monkeypatch: pytest.MonkeyPatch):
+    """Verify retrieve uses search_query embeddings, enforces metadata filters, and falls back to BM25.
+
+    Populates two invoices in Qdrant with orthogonal vectors, confirms invoice_id and vendor filters
+    return only matching chunks with input_type='search_query', then fails llm.embed to verify sparse
+    BM25 fallback still returns matching chunks.
+    """
     log.info("--- [6/10] Retrieval Agent: embeds with input_type='search_query' and filters Qdrant ---")
     vector_store.get_client.cache_clear()
     vector_store.ensure_collection()
@@ -265,11 +300,26 @@ def test_retrieval_agent_embeds_query_and_filters_qdrant(monkeypatch: pytest.Mon
     assert seen_input_types == ["search_query", "search_query"]
     assert len(res_inv) >= 1 and all(c.invoice_id == inv1 for c in res_inv)
     assert len(res_vendor) >= 1 and all(c.vendor == "Transporte Iberico" for c in res_vendor)
-    log.info("PASS [6/10]: Retrieval Agent embeds query and enforces Qdrant invoice_id & vendor filters")
+
+    # When Bedrock dense embedding fails, retrieve() degrades cleanly to offline BM25 sparse search
+    monkeypatch.setattr(
+        llm,
+        "embed",
+        lambda texts, input_type: (_ for _ in ()).throw(RuntimeError("Bedrock Operation not allowed")),
+    )
+    res_bm25 = rag.retrieve("price mismatch SKU-302", invoice_id=inv1, vendor=None, top_k=5)
+    assert len(res_bm25) >= 1 and all(c.invoice_id == inv1 for c in res_bm25)
+    log.info("PASS [6/10]: Retrieval Agent embeds query, enforces filters, and degrades to offline BM25 when embed fails")
 
 
 # ------------------------------------------------------------------ 5. Augmentation Agent
 def test_augmentation_agent_dedup_rerank_and_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Verify rerank_and_build_context deduplication, optional reranking, error fallback, and citations.
+
+    Feeds chunks containing a whitespace duplicate across three cases: reranker disabled (vector
+    order), reranker enabled via stubbed litellm.rerank (reordered top_n), and reranker raising an
+    exception (fallback to deduplicated vector order).
+    """
     log.info("--- [7/10] Augmentation Agent: dedup, reranker reordering, reranker error fallback, citations ---")
     chunks = [
         RetrievedChunk(point_id="p1", score=0.90, text="Chunk A: unit price 11.00 vs 10.00", invoice_id="i1",
@@ -305,6 +355,12 @@ def test_augmentation_agent_dedup_rerank_and_fallback(monkeypatch: pytest.Monkey
 
 # ------------------------------------------------------------------ 6. Generation Agent
 def test_generation_agent_grounded_answer_and_empty_context_short_circuit(monkeypatch: pytest.MonkeyPatch):
+    """Verify answer_from_context empty-context short-circuiting, citation stripping, and prompt cache.
+
+    Monkeypatches llm.complete and cache get/put helpers to verify that blank context returns
+    NOT_FOUND without calling the LLM, non-empty context caches under llm:{sha256(prompt)} with
+    configured TTL, identical inputs hit cache, and changed context misses cache.
+    """
     log.info("--- [8/10] Generation Agent: grounded answer, llm:{sha256(prompt)} cache w/ TTL, & empty-context short-circuit ---")
     calls = {"n": 0}
     llm_cache: dict[str, tuple[str, int]] = {}
@@ -339,6 +395,12 @@ def test_generation_agent_grounded_answer_and_empty_context_short_circuit(monkey
 
 # ------------------------------------------------------------------ 7. Reflection (RAGAS) & Query Rewriter
 def test_reflection_agent_ragas_triad_thresholds_nan_and_bypass(monkeypatch: pytest.MonkeyPatch):
+    """Verify reflect() RAGAS threshold gating, NaN normalization, and NOT_FOUND/error bypasses.
+
+    Stubs rag._ragas_scores across five scenarios: NOT_FOUND or empty context bypass, passing Triad
+    scores, sub-threshold faithfulness failure, NaN metric mapped to -1.0 without failing, and
+    runtime errors bypassed with empty scores.
+    """
     log.info("--- [9/10] Reflection Agent: RAGAS Triad pass, fail, NaN handling, NOT_FOUND/error bypass ---")
     # Bypass on NOT_FOUND or empty contexts
     assert rag.reflect("q", rag.NOT_FOUND, ["ctx"]).passed is True
@@ -381,6 +443,12 @@ def test_reflection_agent_ragas_triad_thresholds_nan_and_bypass(monkeypatch: pyt
 
 
 def test_ragas_adapters_async_and_query_rewriter_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Verify async GatewayRagasLLM/GatewayRagasEmbeddings adapters and rewrite_query error fallback.
+
+    Stubs llm.complete_json and llm.embed, executes agenerate, aembed_text, and aembed_texts inside
+    asyncio.run, then checks rewrite_query returns rewritten text on success and the original query
+    when the LLM raises.
+    """
     log.info("--- [10/10] GatewayRagasLLM/Embeddings async adapters + rewrite_query fallback ---")
 
     class ScoreSchema(BaseModel):
@@ -412,6 +480,12 @@ def test_ragas_adapters_async_and_query_rewriter_fallback(monkeypatch: pytest.Mo
 
 # ------------------------------------------------------------------ 8. Default conversational responses
 def test_default_conversational_responses_and_domain_query_isolation(env, monkeypatch: pytest.MonkeyPatch):
+    """Verify match_default_response handles greetings/help without intercepting audit queries.
+
+    Checks positive conversational prompts and negative invoice/audit prompts (including ones with
+    leading greetings), then runs runner.ask with LLM/SQL/embed patched to fail to confirm zero
+    backend calls on the assistant short-circuit route.
+    """
     log.info("--- [11/11] Default Audit Assistant responses: zero-LLM short-circuit + real audit query isolation ---")
     # Verify every default intent returns an accurate, non-empty reply
     positive_cases = [
@@ -472,6 +546,12 @@ def test_default_conversational_responses_and_domain_query_isolation(env, monkey
 
 # ------------------------------------------------------------------ 9. Enhanced RAG accuracy features
 def test_contextual_chunk_headers_with_status_and_rich_report_content():
+    """Verify build_documents and chunk_documents include rich report details and contextual headers.
+
+    Constructs a report with discrepancy deviations, ERP PO snapshot, and reviewer feedback, checks
+    those details appear in the report document, and asserts every emitted chunk starts with a header
+    carrying invoice number, PO number, and status metadata.
+    """
     log.info("--- [12/15] Contextual headers (including status) on every chunk + rich report content ---")
     inv_id = "99999999-2222-3333-4444-555555555555"
     report = {
@@ -544,6 +624,12 @@ def test_contextual_chunk_headers_with_status_and_rich_report_content():
 
 
 def test_entity_extraction_and_auto_filtered_hybrid_retrieval(monkeypatch: pytest.MonkeyPatch):
+    """Verify extract_query_entities parses identifiers/flags and auto-scopes rag.retrieve in Qdrant.
+
+    Checks extraction of invoice_nos, po_numbers, vendor_ids, sku_codes, file_names, statuses, and
+    broad analytical flags, then indexes two invoices with identical vectors to confirm retrieve()
+    returns only the invoice matching the extracted invoice number.
+    """
     log.info("--- [13/15] Entity extraction & automatic metadata filtering + hybrid RRF retrieval ---")
     ent = rag.extract_query_entities("Why was invoice INV-1005 (PO-1005, VEND-005, SKU-402, INV_EN_005_scan.png) rejected?")
     assert ent["invoice_nos"] == ["INV-1005"]
@@ -585,6 +671,12 @@ def test_entity_extraction_and_auto_filtered_hybrid_retrieval(monkeypatch: pytes
 
 
 def test_rerank_score_threshold_diversity_cap_and_sql_context_injection(monkeypatch: pytest.MonkeyPatch):
+    """Verify build_augmented_context SQL injection, per-invoice diversity cap, and score thresholding.
+
+    Confirms sql_context is prepended as citation 1 and max_per_invoice preserves cross-invoice
+    diversity without reranking, then enables litellm.rerank to verify chunks below min_rerank_score
+    are filtered out.
+    """
     log.info("--- [14/15] Rerank score gating, multi-invoice diversity cap, and SQL+RAG context injection ---")
     chunks = [
         RetrievedChunk(point_id="1", score=0.95, text="Inv1 chunk 1", invoice_id="i1", source_type=SourceType.REPORT, invoice_no="INV-1", status="rejected"),
@@ -623,6 +715,12 @@ def test_rerank_score_threshold_diversity_cap_and_sql_context_injection(monkeypa
 
 
 def test_reflection_evaluates_exact_reranked_context_not_raw_retrieved(env, monkeypatch: pytest.MonkeyPatch):
+    """Verify the query graph passes exact augmented context_chunks to reflect() and scores to rewrite.
+
+    Stubs retrieve, fetch_sql_context, reflect, and rewrite_query during runner.ask so reflection
+    fails on pass 1 and passes on pass 2, asserting reflect receives SQL context plus the top-N
+    reranked chunks (excluding dropped tail chunks) and rewrite_query receives pass-1 scores.
+    """
     log.info("--- [15/15] Reflection bug fix: RAGAS receives exact reranked/augmented context_chunks ---")
     from workflows.query import nodes as qnodes
 
@@ -663,6 +761,12 @@ def test_reflection_evaluates_exact_reranked_context_not_raw_retrieved(env, monk
 
 
 def test_sql_tool_entity_resolution_and_hybrid_context_injection(monkeypatch: pytest.MonkeyPatch):
+    """Verify fetch_sql_context formats structured context in both entity-targeted and broad modes.
+
+    Provides a fake read-only connection pool returning summary, discrepancy, line item, and human
+    feedback rows, then checks mode and rendered text for a single-invoice question and a broad
+    analytical summary question.
+    """
     log.info("--- [16/16] sql_tool.resolve_entities & fetch_structured_context (entity + broad analytical modes) ---")
     executed_queries: list[tuple[str, Any]] = []
 
@@ -752,6 +856,12 @@ def test_sql_tool_entity_resolution_and_hybrid_context_injection(monkeypatch: py
 
 
 def test_multiturn_chat_contextualization_preserves_full_prior_context(monkeypatch: pytest.MonkeyPatch):
+    """Verify multi-turn contextualization detection, duplicate trimming, safety net, and retrieval.
+
+    Tests needs_contextualization on follow-up vs standalone prompts, effective_chat_history
+    duplicate stripping, contextualize_question plural completeness guard and timeout fallback, and
+    multi-invoice Qdrant retrieval returning all three referenced invoices.
+    """
     log.info("--- [17/17] Multi-turn chat contextualization preserves ALL entities from prior chat ---")
     history = [
         {"role": "user", "content": "Summarize the approved invoices"},
@@ -765,7 +875,30 @@ def test_multiturn_chat_contextualization_preserves_full_prior_context(monkeypat
     ]
 
     assert rag.needs_contextualization("Give me line items for all of them", history) is True
+    assert rag.needs_contextualization("Why was it rejected?", history) is True
+    assert rag.needs_contextualization("Why was it awaiting review?", history) is True
+    assert rag.needs_contextualization("What are their totals?", history) is True
+    assert rag.needs_contextualization("How many of them were approved?", history) is True
+    assert rag.needs_contextualization("Line items?", history) is True
+    assert rag.needs_contextualization("Who is the vendor?", history) is True
+    assert rag.needs_contextualization("Compare INV-1005 with the previous one", history) is True
+
+    # Standalone questions MUST NOT trigger unnecessary LLM contextualization (preserves Redis cache hits)
     assert rag.needs_contextualization("Why was INV-1005 rejected?", history) is False
+    assert rag.needs_contextualization("Why was RE-2025-004 flagged and what are its discrepancies?", history) is False
+    assert rag.needs_contextualization("How many invoices were approved?", history) is False
+    assert rag.needs_contextualization("Summarize all rejected invoices and explain their discrepancies", history) is False
+    assert rag.needs_contextualization("Explain all discrepancies across all processed invoices in detail", history) is False
+    assert rag.needs_contextualization("Why were the invoices flagged and what discrepancies were detected?", history) is False
+
+    # Immediate verbatim duplicate follow-up strips the trailing duplicate pair (while "tell me more" keeps it)
+    dup_history = [
+        *history,
+        {"role": "user", "content": "Give me line items for all of them"},
+        {"role": "assistant", "content": "Very large line items breakdown..."},
+    ]
+    assert rag.effective_chat_history("Give me line items for all of them", dup_history) == history
+    assert len(rag.effective_chat_history("Tell me more", dup_history)) == len(dup_history)
 
     # Case 1: LLM omits one invoice from a plural "all of them" follow-up -> safety net appends it!
     monkeypatch.setattr(

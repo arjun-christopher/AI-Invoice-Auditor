@@ -1,7 +1,6 @@
 """Containerization & Spec Section 8/9 Verification Tests.
 
-Covers EVERY Docker & deployment requirement from docs/reference/project_specification.md
-Sections 8 & 9:
+Covers EVERY Docker & deployment requirement (containerization & verification checks):
   Part A — Static Dockerfile, .dockerignore & compose.yaml Audit (Spec 8.1-8.4)
     1. All 3 Dockerfiles & 3 .dockerignore files exist and block secrets/caches.
     2. Pinned base images (ZERO :latest tags), multi-stage layer ordering,
@@ -14,14 +13,14 @@ Sections 8 & 9:
        restart policies, exact ports.
 
   Part B — Built Image Inspection & Security Audit (Spec Check 5)
-    5. Built images exist with explicit tags (`agent:v2.1.0`, `mock-erp:v2.0.2`,
+    5. Built images exist with explicit tags (`agent:v2.3.1`, `mock-erp:v2.0.2`,
        `streamlit-ui:v2.0.2`), run as non-root `User=app`, and `docker history --no-trunc`
        contains ZERO credentials/keys/passwords/.env.
 
   Part C — Live Container Stack Verification (Spec Checks 1, 3, 4, 6)
     6. Spec Check 1: All 6 services up and reporting `healthy`.
     7. Non-root runtime UID (`id -u != 0`) inside agent, mock-erp, streamlit-ui.
-    8. Agent container has Tesseract packs (`eng`, `spa`, `deu`, `fra`) & Poppler (`pdftoppm`).
+    8. Agent container has Tesseract packs (`eng`, `spa`, `deu`, `fra`, `ita`, `nld`) & Poppler (`pdftoppm`).
     9. Spec Check 6: Service-name DNS resolution (`getent hosts`) inside agent & streamlit-ui.
    10. Spec Checks 3 & 4 (Non-destructive isolated proof): proves data in named volumes
        SURVIVES `docker compose down` + `up -d` (Check 3) and is DELIBERATELY WIPED on
@@ -50,7 +49,7 @@ log = logging.getLogger("test_docker_containerization")
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = [
-    "agent:v2.1.0",
+    "agent:v2.3.1",
     "mock-erp:v2.0.2",
     "streamlit-ui:v2.0.2",
 ]
@@ -58,6 +57,7 @@ IMAGES = [
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture ``test_docker_containerization`` logs to a module-scoped log file."""
     with capture_logs_to(__file__, logger_names=("test_docker_containerization",)) as path:
         log.info("=== START: Docker Containerization & Spec Section 8/9 Verification Tests ===")
         yield path
@@ -65,10 +65,12 @@ def _grouped_log():
 
 
 def _run(cmd: list[str], *, check: bool = True, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+    """Run a subprocess command from ``cwd`` with captured UTF-8 stdout/stderr."""
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
 
 
 def _docker_available() -> bool:
+    """Return ``True`` when the ``docker`` CLI is on ``PATH`` and the daemon responds to ``docker info``."""
     if not shutil.which("docker"):
         return False
     return _run(["docker", "info"], check=False).returncode == 0
@@ -76,14 +78,20 @@ def _docker_available() -> bool:
 
 # ================================================================== Part A: Static Checks
 def test_dockerfiles_and_dockerignore_compliance_spec_8_1_to_8_3():
+    """Audit all three Dockerfiles, ``Dockerfile.dockerignore`` files, and requirements placement.
+
+    Verifies pinned base and ``uv`` images, BuildKit cache mounts, non-root ``USER app``,
+    foreground ``CMD``/``EXPOSE``, default-deny ignore rules excluding secrets/caches,
+    OCR packages in ``agent`` only, and ``0.0.0.0`` binding in ``streamlit-ui``.
+    """
     log.info("--- [1/9] Static audit of all 3 Dockerfiles, Dockerfile.dockerignore & requirements.txt (Spec 8.1-8.3) ---")
     services = {
         "agent": (
-            ROOT / "agents/Dockerfile",
-            ROOT / "agents/Dockerfile.dockerignore",
-            ROOT / "agents/requirements.txt",
-            "agents/Dockerfile",
-            "agents/Dockerfile.dockerignore",
+            ROOT / "core_agents/Dockerfile",
+            ROOT / "core_agents/Dockerfile.dockerignore",
+            ROOT / "core_agents/requirements.txt",
+            "core_agents/Dockerfile",
+            "core_agents/Dockerfile.dockerignore",
         ),
         "mock-erp": (
             ROOT / "mock_erp/Dockerfile",
@@ -101,8 +109,8 @@ def test_dockerfiles_and_dockerignore_compliance_spec_8_1_to_8_3():
         ),
     }
     assert not (ROOT / "deploy/agent").exists(), "Legacy deploy/agent directory should be removed"
-    assert not (ROOT / "requirements.txt").exists(), "Root requirements.txt should live in agents/requirements.txt"
-    assert not (ROOT / ".dockerignore").exists(), "agent should use agents/Dockerfile.dockerignore"
+    assert not (ROOT / "requirements.txt").exists(), "Root requirements.txt should live in core_agents/requirements.txt"
+    assert not (ROOT / ".dockerignore").exists(), "agent should use core_agents/Dockerfile.dockerignore"
     assert not (ROOT / "mock_erp/.dockerignore").exists(), "mock_erp should use uniform Dockerfile.dockerignore"
     assert not (ROOT / "streamlit_ui/.dockerignore").exists(), "streamlit_ui should use uniform Dockerfile.dockerignore"
     for svc, (df_path, di_path, req_path, df_ignore, di_ignore) in services.items():
@@ -136,8 +144,8 @@ def test_dockerfiles_and_dockerignore_compliance_spec_8_1_to_8_3():
 
     # Service-specific checks
     agent_df = services["agent"][0].read_text(encoding="utf-8")
-    assert "source=agents/requirements.txt" in agent_df
-    assert "tesseract-ocr" in agent_df and "poppler-utils" in agent_df and "eng spa deu fra" in agent_df
+    assert "source=core_agents/requirements.txt" in agent_df
+    assert "tesseract-ocr" in agent_df and "poppler-utils" in agent_df and "eng spa deu fra ita nld" in agent_df
     assert "EXPOSE 8000" in agent_df
 
     erp_df = services["mock-erp"][0].read_text(encoding="utf-8")
@@ -151,13 +159,23 @@ def test_dockerfiles_and_dockerignore_compliance_spec_8_1_to_8_3():
 
 
 def test_compose_yaml_compliance_spec_8_4():
+    """Parse ``compose.yaml`` and verify services, network, volumes, image tags, healthchecks, and env vars.
+
+    Confirms all core and optional profile services attach to ``audit-net``, use pinned
+    image tags, declare ``service_healthy`` dependencies, avoid hardcoded secrets or
+    model IDs, and mount named volumes for stateful services while keeping Redis ephemeral.
+    """
     log.info("--- [2/9] Static audit of compose.yaml (Spec 8.4: network, volumes, healthchecks, depends_on, secrets) ---")
     raw = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     cfg = yaml.safe_load(raw)
 
-    # 6 required services
+    # 6 required core services + optional profile services (ollama, prometheus, grafana)
     services = cfg["services"]
-    assert set(services.keys()) == {"postgres", "qdrant", "redis", "mock-erp", "agent", "streamlit-ui"}
+    core_services = {"postgres", "qdrant", "redis", "mock-erp", "agent", "streamlit-ui"}
+    assert set(services.keys()) == core_services | {"ollama", "prometheus", "grafana"}
+    assert services["ollama"].get("profiles") == ["ollama"]
+    assert services["prometheus"].get("profiles") == ["observability"]
+    assert services["grafana"].get("profiles") == ["observability"]
 
     # Single user-defined bridge network (audit-net) & direct service container names
     assert cfg["networks"]["audit-net"]["driver"] == "bridge"
@@ -168,20 +186,28 @@ def test_compose_yaml_compliance_spec_8_4():
         assert "healthcheck" in svc, f"{name} missing healthcheck"
         assert svc.get("restart") == "unless-stopped", f"{name} missing restart policy"
 
-    # Named volumes for postgres & qdrant ONLY; NO volume for redis (ephemeral)
-    assert set(cfg["volumes"].keys()) == {"pgdata", "qdrant_data"}
+    # Named volumes for postgres, qdrant, and optional profile stores; NO volume for redis (ephemeral)
+    assert set(cfg["volumes"].keys()) == {"pgdata", "qdrant_data", "ollama_data", "prometheus_data", "grafana_data"}
     assert "volumes" not in services["redis"]
     assert any("pgdata:/var/lib/postgresql/data" in v for v in services["postgres"]["volumes"])
     assert any("qdrant_data:/qdrant/storage" in v for v in services["qdrant"]["volumes"])
+    assert any("ollama_data:/root/.ollama" in v for v in services["ollama"]["volumes"])
+    assert any("prometheus_data:/prometheus" in v for v in services["prometheus"]["volumes"])
+    assert any("grafana_data:/var/lib/grafana" in v for v in services["grafana"]["volumes"])
     assert any("deploy/postgres/initdb:/docker-entrypoint-initdb.d" in v for v in services["postgres"]["volumes"])
 
     # Pinned official & custom image tags (no :latest)
     assert services["postgres"]["image"] == "postgres:16"
     assert services["qdrant"]["image"] == "qdrant/qdrant:v1.17.1"
     assert services["redis"]["image"] == "redis:7"
-    assert services["agent"]["image"] == "agent:v2.1.0"
+    assert services["ollama"]["image"] == "ollama/ollama:0.40.22"
+    assert services["prometheus"]["image"] == "prom/prometheus:v3.17.0"
+    assert services["grafana"]["image"] == "grafana/grafana:13.3.3"
+    assert services["agent"]["image"] == "agent:v2.3.1"
     assert services["mock-erp"]["image"] == "mock-erp:v2.0.2"
     assert services["streamlit-ui"]["image"] == "streamlit-ui:v2.0.2"
+    for name, svc in services.items():
+        assert ":latest" not in str(svc.get("image", "")).lower(), f"{name} must not use :latest"
 
     # Dependency conditions use service_healthy
     for app_svc in ("mock-erp", "agent", "streamlit-ui"):
@@ -218,6 +244,7 @@ def test_compose_yaml_compliance_spec_8_4():
 
 # ================================================================== Part B: Built Images (Check 5)
 def test_built_images_tags_non_root_and_no_secrets_check_5():
+    """Inspect built custom images for non-root ``User=app``, size limits, and leaked secrets in history."""
     log.info("--- [3/9] Spec Check 5: Built image tags, non-root User, sizes, and docker history secret scan ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
@@ -235,7 +262,7 @@ def test_built_images_tags_non_root_and_no_secrets_check_5():
         log.info("  image=%-32s | User=%-4s | Size=%.1f MB | secret_matches=%d", img, user, size_mb, len(leaked))
         assert user == "app", f"{img} must run as non-root user 'app', got {user!r}"
         assert leaked == [], f"Potential secret in {img} history: {leaked}"
-        if img == "agent:v2.1.0":
+        if img == "agent:v2.3.1":
             # Verify both compressed/inspect Size and unpacked/total disk usage stay < 1.5 GB
             assert size_mb < 1500, f"{img} inspect size {size_mb:.1f} MB exceeds 1.5 GB limit"
     log.info("PASS [3/9]: All 3 custom images run as non-root and contain zero secrets in image history")
@@ -243,6 +270,7 @@ def test_built_images_tags_non_root_and_no_secrets_check_5():
 
 # ================================================================== Part C: Live Container Checks
 def test_compose_config_validates_with_docker_cli():
+    """Run ``docker compose config --quiet`` to verify the resolved Compose file syntax is valid."""
     log.info("--- [4/9] `docker compose config --quiet` validates resolved compose configuration ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
@@ -252,6 +280,7 @@ def test_compose_config_validates_with_docker_cli():
 
 
 def test_all_six_services_running_and_healthy_check_1():
+    """Verify via ``docker compose ps`` that all six core services are running and ``healthy``."""
     log.info("--- [5/9] Spec Check 1: All 6 containers running and reporting healthy ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
@@ -269,6 +298,7 @@ def test_all_six_services_running_and_healthy_check_1():
 
 
 def test_containers_run_as_non_root_runtime_uid():
+    """Exec ``id -u`` inside ``agent``, ``mock-erp``, and ``streamlit-ui`` to assert non-zero UIDs."""
     log.info("--- [6/9] Runtime UID check inside agent, mock-erp, and streamlit-ui (must be non-root) ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
@@ -283,7 +313,8 @@ def test_containers_run_as_non_root_runtime_uid():
 
 
 def test_agent_container_has_multilingual_tesseract_and_poppler():
-    log.info("--- [7/9] Agent container OCR binaries: Tesseract packs (eng, spa, deu, fra) & Poppler ---")
+    """Confirm the running ``agent`` container has all six Tesseract language packs and ``pdftoppm``."""
+    log.info("--- [7/9] Agent container OCR binaries: Tesseract packs (eng, spa, deu, fra, ita, nld) & Poppler ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
     langs_res = _run(["docker", "compose", "exec", "-T", "agent", "tesseract", "--list-langs"], check=False)
@@ -292,12 +323,13 @@ def test_agent_container_has_multilingual_tesseract_and_poppler():
     installed = {line.strip() for line in langs_res.stdout.splitlines() if line.strip() and "List of" not in line}
     poppler_res = _run(["docker", "compose", "exec", "-T", "agent", "pdftoppm", "-v"], check=False)
     log.info("  agent tesseract langs=%s | pdftoppm exit=%d", sorted(installed), poppler_res.returncode)
-    assert {"eng", "spa", "deu", "fra"} <= installed
+    assert {"eng", "spa", "deu", "fra", "ita", "nld"} <= installed
     assert poppler_res.returncode == 0
     log.info("PASS [7/9]: Multilingual Tesseract language packs and Poppler verified inside agent container")
 
 
 def test_service_name_dns_resolution_inside_network_check_6():
+    """Verify internal Docker DNS resolves service hostnames from ``agent`` and ``streamlit-ui``."""
     log.info("--- [8/9] Spec Check 6: Service-name DNS resolution inside Docker bridge network ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")
@@ -319,6 +351,12 @@ def test_service_name_dns_resolution_inside_network_check_6():
 
 
 def test_volume_persistence_and_deliberate_reset_checks_3_and_4(tmp_path: Path):
+    """Verify live named volume mounts and prove persistence vs. reset on a throwaway Compose project.
+
+    Inspects live mounts for ``postgres``, ``qdrant``, and ``redis``, then spins up a
+    temporary single-service Postgres project in ``tmp_path`` to prove data survives
+    ``docker compose down`` and is removed by ``docker compose down -v``.
+    """
     log.info("--- [9/9] Spec Checks 3 & 4: Volume mounts + isolated down/up persistence vs down -v reset proof ---")
     if not _docker_available():
         pytest.skip("Docker daemon not available")

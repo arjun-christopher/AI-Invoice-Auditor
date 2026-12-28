@@ -1,0 +1,23 @@
+# Single Unified Testing, QA, HTTP Mocking, Load & SAST Toolchain Manifest
+# 100% compatible with core_agents/requirements.txt (zero dependency conflicts):
+#   pip install -r core_agents/requirements.txt -r tests/requirements.txt
+# Or auto-installed on demand via:
+#   python3 scripts/run_tests.py
+#
+# Isolated SAST Tooling (parsed automatically from the `# isolated-sast:` directive
+# below by `scripts/run_tests.py` and installed into `~/.cache/invoice-auditor/semgrep-venv`
+# so semgrep's `mcp==1.29.0` pin never downgrades `fastmcp`'s `mcp>=2.x` runtime):
+# isolated-sast: semgrep==1.190.0
+#
+# Optional Host / CI Security Binaries:
+#   - trivy   -> Container image, Dockerfile, Compose IaC & dependency scanner
+#   - zaproxy -> OWASP ZAP DAST scanner (or ghcr.io/zaproxy/zaproxy:stable in CI)
+
+pytest==9.2.0
+pytest-cov==7.1.0
+pypdf==7.4.1
+ruff==0.17.8
+black==26.12.0
+mypy==2.5.0
+responses==0.26.3
+locust==2.48.0

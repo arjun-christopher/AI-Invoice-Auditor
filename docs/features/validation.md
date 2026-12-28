@@ -11,7 +11,7 @@ Finance teams need **both** mathematical precision and contextual understanding:
 - **Layer 2 — LiteLLM Semantic Review (Additive & Fail-Soft):** Runs immediately after Layer 1 in both validation agents via the shared LiteLLM Router (`integrations/llm.py` → `LLM_REASONING_MODEL` with automatic cross-model failover). It catches anomalies that purely numeric checks miss:
   - In **Data Validation** (`data_validator.yaml` + `prompts/data_validation.md`): uncaptured discounts, credit-note signs, surcharges/shipping fees mentioned in the English invoice text, duplicate or negative line items, and extracted-vs-text mismatches.
   - In **Business Validation** (`business_validator.yaml` + `prompts/business_validation.md`): item codes that match the PO numerically while their billed description or unit of measure disagrees with the PO, vendor entity/jurisdiction anomalies, or suspicious pricing patterns clustered right under tolerance thresholds.
-- **Safety Guardrails (`agents/validation_llm.py`):**
+- **Safety Guardrails (`core_agents/validation_llm.py`):**
   - **Fail-soft:** Any LLM timeout, outage, or malformed JSON logs a warning and preserves all deterministic findings cleanly—it never crashes the validation node.
   - **No unauthorized rejections:** Hard `reject` actions stay strictly deterministic; LLM findings are clamped to `pipeline.validation_llm.allowed_actions` (`info`, `flag`, `manual_review`), prefixed with `llm_`, truncated to PostgreSQL `VARCHAR(64)` column limits, deduplicated, and capped at `max_findings` (`5`).
 
@@ -35,15 +35,19 @@ Both YAML config files are **mounted read-only into the `agent` container** (`./
 ├── prompts/
 │   ├── data_validation.md                # Jinja2 prompt for Invoice Data Validation LLM review
 │   └── business_validation.md            # Jinja2 prompt for ERP Business Validation LLM review
-├── agents/
+├── core_agents/
 │   ├── validation_llm.py                 # Shared DB-safe sanitizer (llm_ prefix, action clamping, dedupe, max_findings cap)
 │   ├── data_validation.py                # Stage 1: 8 deterministic checks + review_invoice_data_with_llm()
 │   └── business_validation.py            # Stage 2: enrich_from_po() + deterministic ERP checks + review_business_with_llm()
 ├── integrations/
 │   ├── erp_client.py                     # HTTP client talking to http://mock-erp:8000 (cache + 404 + 3x retry)
 │   └── llm.py                            # LiteLLM Router gateway (LLM_REASONING_MODEL with cross-model failover)
+├── a2a_servers/adk/
+│   └── validation_agent.py               # Google ADK SequentialAgent (`adk-validation-agent` at /a2a/v1/validation):
+│                                         #   4 read/validate/build stages via ADK McpToolset -> mcp-validation (zero DB writes)
 ├── workflows/
-│   └── validation/nodes.py               # prepare_validation -> data_validation -> business_validation
+│   └── validation/nodes.py               # prepare_validation (delegates via A2A SSE to adk-validation-agent when A2A_ENABLED)
+│                                         #   -> data_validation -> business_validation -> atomic DB report commit & HITL interrupt()
 └── tests/
     └── unit/
         ├── test_data_validation.py       # 11 unit tests for rules.yaml, pipeline.yaml, 8 data checks & LLM semantic review
@@ -60,9 +64,9 @@ Both YAML config files are **mounted read-only into the `agent` container** (`./
 flowchart TD
     EFF["Effective Invoice\n(Original Extracted + All Human Corrections)"] --> ENRICH["enrich_from_po()\nIf vendor_id missing & po_number present:\nGET /po/{po} -> fill vendor_id in extras['derived']"]
 
-    ENRICH --> DV["STAGE 1: Data Validation Agent\n(agents/data_validation.py)\nLayer 1: 8 deterministic rules.yaml/pipeline.yaml checks\nLayer 2: LiteLLM semantic check vs English text (data_validator.yaml)\n[Fail-soft, actions clamped to info/flag/manual_review]"]
+    ENRICH --> DV["STAGE 1: Data Validation Agent\n(core_agents/data_validation.py)\nLayer 1: 8 deterministic rules.yaml/pipeline.yaml checks\nLayer 2: LiteLLM semantic check vs English text (data_validator.yaml)\n[Fail-soft, actions clamped to info/flag/manual_review]"]
 
-    DV --> BV["STAGE 2: Business Validation Agent\n(agents/business_validation.py + ErpClient)"]
+    DV --> BV["STAGE 2: Business Validation Agent\n(core_agents/business_validation.py + ErpClient)"]
     BV -->|GET /po/{po}| ERP["mock-erp HTTP API\n(http://mock-erp:8000)"]
     BV -->|GET /vendor/{vid}| ERP
     BV -->|GET /sku/{code}| ERP
@@ -76,7 +80,7 @@ flowchart TD
 
 ## 4. Complete Check-by-Check Breakdown
 
-### A. Stage 1 — Invoice Data Validation (`agents/data_validation.py`)
+### A. Stage 1 — Invoice Data Validation (`core_agents/data_validation.py`)
 Every check is a pure function reading `ExtractedInvoice`, `Rules`, `Pipeline`, and `ocr_confidence`:
 
 | # | Check Code | What It Checks | Tolerance / Threshold | Action | Severity |
@@ -92,7 +96,7 @@ Every check is a pure function reading `ExtractedInvoice`, `Rules`, `Pipeline`, 
 | 8 | `low_ocr_confidence` | If OCR ran, `ocr_confidence >= 60.0` | `>= 60` | `flag` | `minor` |
 | 9 | `llm_*` *(Layer 2)* | LiteLLM semantic review (`data_validator.yaml` + `prompts/data_validation.md`) comparing structured fields vs English invoice text (missed discounts, credits, duplicate/negative lines, text mismatches) | Capped at `max_findings=5`; fail-soft | `info` / `flag` / `manual_review` *(never `reject`)* | `info` / `minor` / `major` |
 
-### B. Stage 2 — Business Validation vs ERP (`agents/business_validation.py`)
+### B. Stage 2 — Business Validation vs ERP (`core_agents/business_validation.py`)
 First, `enrich_from_po(invoice, erp)` checks if `vendor_id` is empty while `po_number` is present—if so, it fetches the PO via HTTP and fills `vendor_id` without overwriting any already-printed `vendor_id`. Then `validate_against_erp()` runs:
 
 | Check Code | What It Compares Against `mock-erp` | Tolerance / Rule | Action | Concrete Example |
@@ -115,7 +119,7 @@ First, `enrich_from_po(invoice, erp)` checks if `vendor_id` is empty while `po_n
 ### C. `integrations/erp_client.py` — HTTP Service Boundary Client
 - **Per-session cache (`self._cache`):** Caches both `200` JSON responses *and* `404 → None` lookups within a single validation run so repeated SKU/PO checks never make duplicate network requests.
 - **URL escaping:** Uses `urllib.parse.quote(id, safe="")` so special characters like `SKU/1` safely hit `/sku/SKU%2F1`.
-- **Retry & Fail-Closed Reliability:** HTTP `5xx` or `httpx.TransportError` retries **3 times** (`0.5s`, `1.0s`, `1.5s` backoff) and then raises `ErpUnavailableError`. `validate_against_erp()` intentionally lets `ErpUnavailableError` propagate so the validation graph marks the invoice `validation_error` (recoverable later via `POST /invoices/{id}/revalidate`).
+- **Retry & Fail-Closed Reliability:** HTTP `5xx` or `httpx.TransportError` retries **3 times** (`0.5s`, `1.0s`, `1.5s` backoff) and then raises `ErpUnavailableError`. `validate_against_erp()` intentionally lets `ErpUnavailableError` propagate—including across the A2A Protocol boundary (`adk-validation-agent` maps it to typed JSON-RPC code `-32053` `ERP_UNAVAILABLE`, and `integrations/a2a_client.py` re-raises `ErpUnavailableError` without masking it or falling back)—so the LangGraph validation graph marks the invoice `validation_error` (recoverable later via `POST /invoices/{id}/revalidate`). See [A2A Protocol v1.0+ Guide](a2a_protocol.md#c-google-adk-validation-specialist-a2a_serversadkvalidation_agentpy).
 
 ---
 
@@ -176,3 +180,14 @@ First, `enrich_from_po(invoice, erp)` checks if `vendor_id` is empty while `po_n
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/unit/test_data_validation.py tests/unit/test_business_validation.py -v
 ```
+
+---
+
+## 6. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **3-Way Matching (PO + GRN + Invoice)** | Performs 2-way reconciliation against Purchase Orders, Vendors, and SKUs via `mock-erp`. | Add Goods Receipt Note (GRN) quantity verification so billed quantities are checked against actually received goods. |
+| **Multi-Currency FX Normalization** | Flags currency mismatches directly against the PO currency (`rules.yaml`). | Support optional FX-rate tolerance lookups when vendors bill in a different settlement currency than the PO. |
+| **Semantic Duplicate Detection** | Deduplicates exact files via BLAKE3 checksum; does not cross-check re-scanned copies with identical `(vendor_id, invoice_no, total_amount)`. | Add a PostgreSQL business-key duplicate check warning when the same vendor + invoice number appears across different uploaded files. |
+| **Tiered Approval Thresholds** | Uses global discrepancy tolerances from `config/rules.yaml`. | Support vendor-tier or invoice-value approval rules (e.g., stricter tolerance or dual sign-off above `$50,000`). |

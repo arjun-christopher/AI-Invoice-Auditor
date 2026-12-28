@@ -29,6 +29,7 @@ log = logging.getLogger("test_redis_live")
 
 @pytest.fixture(scope="module", autouse=True)
 def _grouped_log():
+    """Capture live Redis test and cache module logs into a grouped log file."""
     with capture_logs_to(__file__, logger_names=("test_redis_live", "integrations.cache")) as path:
         log.info("=== START: Live Redis 7 Integration Tests ===")
         yield path
@@ -37,6 +38,7 @@ def _grouped_log():
 
 @pytest.fixture
 def live_redis(monkeypatch: pytest.MonkeyPatch):
+    """Connect integrations.cache to live Redis on port 6379 and clean up created keys."""
     if not port_open("127.0.0.1", 6379):
         pytest.skip("Redis container is not listening on 127.0.0.1:6379")
     s = get_settings()
@@ -55,6 +57,7 @@ def live_redis(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_redis_ping_and_ephemeral_configuration(live_redis):
+    """Verify Redis responds to ping and disables RDB/AOF with allkeys-lru eviction."""
     log.info("--- [1/4] Redis ping() and ephemeral cache config (no RDB, no AOF, allkeys-lru) ---")
     client, _ = live_redis
     assert cache.ping() is True
@@ -69,6 +72,7 @@ def test_redis_ping_and_ephemeral_configuration(live_redis):
 
 
 def test_redis_put_get_and_ttl(live_redis):
+    """Verify cache.put() and cache.get() round-trip a JSON payload with active TTL."""
     log.info("--- [2/4] Live cache put()/get() round-trip and real Redis TTL ---")
     client, created = live_redis
     tag = uuid.uuid4().hex
@@ -86,6 +90,7 @@ def test_redis_put_get_and_ttl(live_redis):
 
 
 def test_redis_real_ttl_expiration(live_redis):
+    """Verify a cached entry with a 1s TTL expires automatically in Redis."""
     log.info("--- [3/4] Live Redis key expires automatically after 1s TTL ---")
     _, created = live_redis
     tag = uuid.uuid4().hex
@@ -102,6 +107,7 @@ def test_redis_real_ttl_expiration(live_redis):
 
 
 def test_redis_generation_invalidation_live(live_redis):
+    """Verify bump_generation() shifts cache keys to invalidate prior answers immediately."""
     log.info("--- [4/4] Live bump_generation() invalidates old cached answers immediately ---")
     client, created = live_redis
     tag = uuid.uuid4().hex
@@ -124,6 +130,7 @@ def test_redis_generation_invalidation_live(live_redis):
 
 
 def test_redis_llm_prompt_cache_and_real_ttl_expiry(live_redis):
+    """Verify llm:{sha256(prompt)} cache key format, storage round-trip, and 1s TTL expiry."""
     log.info("--- [5/5] Spec 6.4 llm:{sha256(prompt)} RAG response cache with real Redis TTL expiry ---")
     client, created = live_redis
     tag = uuid.uuid4().hex
@@ -145,3 +152,37 @@ def test_redis_llm_prompt_cache_and_real_ttl_expiry(live_redis):
     log.info("  key=%s... | initial_ttl=%ds | after_expiry=%r", key[:24], ttl, after)
     assert after is None
     log.info("PASS [5/5]: Live Spec 6.4 llm:{sha256(prompt)} cache and TTL expiration verified")
+
+
+def test_redis_large_response_roundtrip_live(live_redis):
+    """Verify both answer and LLM prompt cache layers store and retrieve >100 KB payloads."""
+    log.info("--- [6/6] Live Redis large response (>100 KB unicode answer + citations) round-trip ---")
+    client, created = live_redis
+    tag = uuid.uuid4().hex
+    large_answer = "\n".join(
+        f"- **Invoice RE-2025-{i:04d}** (HafenLogistik GmbH, €{1000 + i}.50): "
+        f"Price discrepancy +10% on SKU-{i:03d} ({tag})."
+        for i in range(900)
+    )
+    assert len(large_answer.encode("utf-8")) > 100_000
+
+    ans_key = cache.make_key(f"large summary question {tag}", invoice_id=None, vendor=None, model="cohere")
+    ctx_block = "Audit block line.\n" * 500
+    prompt = f"Context:\n{ctx_block}\nQuestion: large summary {tag}"
+    llm_key = cache.make_llm_key(prompt)
+    created.extend([ans_key, llm_key])
+
+    payload = {
+        "answer": large_answer,
+        "citations": [{"n": i, "invoice_id": f"id-{i}", "excerpt": "e" * 200} for i in range(1, 11)],
+        "route": "rag",
+    }
+    cache.put(ans_key, payload, ttl_seconds=60)
+    cache.put_llm_response(prompt, large_answer, ttl_seconds=60)
+
+    assert cache.get(ans_key) == payload
+    assert cache.get_llm_response(prompt) == large_answer
+    assert 0 < client.ttl(ans_key) <= 60
+    assert 0 < client.ttl(llm_key) <= 60
+    log.info("PASS [6/6]: Live Redis stored and retrieved %d-byte response across both layers",
+             len(large_answer.encode("utf-8")))

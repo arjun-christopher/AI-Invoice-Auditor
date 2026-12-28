@@ -29,12 +29,12 @@ Every step saves a snapshot into PostgreSQL's `agent` schema. When Subgraph 2 hi
 │   ├── state.py                    # JSON-only TypedDict state schemas (Common, Ingestion, Validation, Indexing, Query, Main)
 │   ├── common.py                   # @guarded error boundary (re-raises GraphBubbleUp!) & ok_or_fail conditional router
 │   ├── checkpointer.py             # PostgresSaver bound to the `agent` schema pool (idempotent setup())
-│   ├── ingestion/{graph,nodes}.py  # Subgraph 1 (13 nodes)
-│   ├── validation/{graph,nodes}.py # Subgraph 2 (8 nodes including human_decision interrupt)
-│   ├── indexing/{graph,nodes}.py   # Subgraph 3 (5 nodes)
-│   └── query/{graph,nodes}.py      # Subgraph 4 (14 nodes)
+│   ├── ingestion/{graph,nodes}.py  # Subgraph 1 (14 nodes: PDF, DOCX, image, TXT)
+│   ├── validation/{graph,nodes}.py # Subgraph 2 (8 nodes; delegates via A2A SSE to ADK adk-validation-agent)
+│   ├── indexing/{graph,nodes}.py   # Subgraph 3 (5 nodes; mcp-rag FastMCP)
+│   └── query/{graph,nodes}.py      # Subgraph 4 (14 nodes; local fallback to A2A SSE ADK adk-rag-agent)
 ├── docs/diagrams/
-│   ├── langgraph.svg               # Clean vector diagram of Main Graph + all 4 subgraphs (41 nodes)
+│   ├── langgraph.svg               # Clean vector diagram of Main Graph + all 4 subgraphs (42 nodes)
 │   └── langgraph.mmd               # Full auto-generated Mermaid flowchart of all nodes and edges
 └── tests/
     └── integration/
@@ -53,7 +53,7 @@ Every step saves a snapshot into PostgreSQL's `agent` schema. When Subgraph 2 hi
 
 ```mermaid
 flowchart LR
-    START(["START"]) -->|"mode = ingest"| ING["Subgraph 1:\nIngestion (13 nodes)"]
+    START(["START"]) -->|"mode = ingest"| ING["Subgraph 1:\nIngestion (14 nodes)"]
     START -->|"mode = revalidate"| LOAD["load_for_revalidation\n(Postgres -> fresh cycle=0)"]
     START -->|"mode = query"| QRY["Subgraph 4:\nQuery SQL/RAG (14 nodes)"]
 
@@ -90,12 +90,22 @@ Nobody outside `runner.py` ever touches LangGraph thread IDs or `Command(resume=
 | `get_pending_review(invoice_id)` | *(read state)* | Lookup from DB | Inspects `graph.get_state(cfg, subgraphs=True)` including nested subgraph task interrupts for `type == "invoice_review"`. |
 | `submit_decision(invoice_id, decision)` | *(resume)* | Existing `thread_id` | Acquires `invoice_lock(invoice_id)`, re-verifies pending interrupt inside lock, resumes with `Command(resume=decision.model_dump(mode="json"))`. |
 | `revalidate(invoice_id, ...)` | `"revalidate"` | `inv-<invoice_id>-r<8-hex>` | Checks allowed status (`approved`/`rejected`/`auto_rejected`/`validation_error`), acquires lock, saves new `thread_id` & `revalidate` feedback row, runs fresh validation. |
-| `ask(question, ...)` | `"query"` | `q-<uuid>` | Invokes with `durability="exit"` (writes just one final checkpoint at completion instead of 14 intermediate writes). |
+| `ask(question, ...)` | `"query"` | `q-<uuid>` | When `A2A_ENABLED` and `A2A_RAG_ENABLED` are true, delegates to Google ADK `adk-rag-agent` over A2A SSE (falling back to local LangGraph Subgraph 4 with `durability="exit"` only on `A2ATransportError` or when A2A is disabled). |
+| `ask_stream(question, ...)` | `"query"` (SSE) | `q-<uuid>` | Streams live Google ADK stage events (`routing`, `retrieving`, `augmenting`, `generating`, `reflecting`, `completed`) and the final reflection-gated `QueryResponse` to `POST /query/stream`. |
 | `reindex(invoice_id)` | *(direct Subgraph 3)* | *(stateless)* | Invokes `build_indexing_graph()` directly from PostgreSQL—no re-extraction, no re-translation. |
 
 ### D. `workflows/checkpointer.py` — Working Memory vs Permanent Audit Record
 - `create_checkpointer()` binds `PostgresSaver(get_checkpointer_pool())` (pool pinned to `search_path=agent`, `autocommit=True`, `prepare_threshold=0`) and runs idempotent `saver.setup()`, creating `agent.checkpoints`, `agent.checkpoint_blobs`, `agent.checkpoint_writes`, and `agent.checkpoint_migrations`.
 - **Important Viva Distinction:** Checkpoints in `agent.*` are serialized working memory for resuming paused workflows (they may be pruned after completion); the queryable business record lives permanently in typed relational tables in `audit.*`.
+
+### E. How LangGraph Collaborates With Google ADK (via A2A v1.0+) & FastMCP (via Streamable HTTP)
+- Every subgraph node keeps LangGraph state transitions, conditional routing, `@guarded` error boundaries, `PostgresSaver` checkpoints, atomic `audit.*` writes, and Human-in-the-Loop `interrupt()` strictly inside LangGraph, while combining **A2A Protocol v1.0+ delegation to Google ADK specialists** with **Streamable HTTP FastMCP tool/prompt invocation**:
+  - **Subgraph 1 (`workflows/ingestion/nodes.py`)** → `mcp-document` (`/mcp/v1/document`) using least-privilege roles (`monitor_agent`, `extractor_agent`, `language_agent`, `translation_agent`, `parsing_agent`, `ingestion_agent`).
+  - **Subgraph 2 (`workflows/validation/nodes.py`)** → When `A2A_ENABLED` and `A2A_VALIDATION_ENABLED` are true, `prepare_validation` delegates the entire read/validate/build phase (corrections overlay → data validation → ERP business validation → report synthesis) to Google ADK **`adk-validation-agent`** (`/a2a/v1/validation`) over A2A SSE via `integrations/a2a_client.py`, caching `a2a_validation_bundle` in `ValidationState` for downstream nodes (falling back to local `mcp-validation` calls only on transient `A2ATransportError`). LangGraph retains **sole ownership** of atomic DB writes (`val.persist_report_and_invalidate`), `human_decision` (`interrupt()`), `record_feedback`, and `finalize`.
+  - **Subgraph 3 (`workflows/indexing/nodes.py`)** → `mcp-rag` (`/mcp/v1/rag`, `rag.index_invoice`, role `indexing_agent`) as a single atomic MCP call—zero raw embeddings cross MCP or enter checkpoints.
+  - **Subgraph 4 (`workflows/query/nodes.py` & `runner.ask` / `runner.ask_stream`)** → When `A2A_ENABLED` and `A2A_RAG_ENABLED` are true, delegates Audit Assistant queries to Google ADK **`adk-rag-agent`** (`/a2a/v1/rag`) over reflection-gated A2A SSE (which in turn invokes `mcp-rag` via ADK `McpToolset`); falls back cleanly to local LangGraph Subgraph 4 on `A2ATransportError` or when `A2A_ENABLED=false`.
+  - **External A2A Orchestrator Exposure (`a2a_servers/langgraph/orchestrator_executor.py`):** Exposes LangGraph itself as `lg-invoice-auditor` (`/a2a/v1/orchestrator`), mapping `interrupt()` directly to A2A `TASK_STATE_INPUT_REQUIRED` so external A2A clients can submit HITL decisions on the paused `taskId`.
+- See the **[A2A Protocol v1.0+ & Hybrid Multi-Framework Architecture Guide](a2a_protocol.md)** and **[FastMCP Tool, Prompt & Resource Plane Guide](mcp_tool_plane.md)** for full protocol details.
 
 ---
 
@@ -141,3 +151,14 @@ Nobody outside `runner.py` ever touches LangGraph thread IDs or `Command(resume=
 ```bash
 LITELLM_LOCAL_MODEL_COST_MAP=True pytest tests/integration/test_graph_wiring.py tests/integration/test_postgres_live.py -v
 ```
+
+---
+
+## 6. Future Work & Simple Enhancements
+
+| Area | Current Behavior | Simple Future Enhancement |
+|---|---|---|
+| **Dead-Letter & Auto-Retry Worker** | Transient LLM/ERP failures mark an invoice `failed` or `validation_error` for manual re-validation. | Add an optional background retry policy with exponential backoff for transient infrastructure errors before surfacing to reviewers. |
+| **Node-Level Latency Budgets** | Nodes run sequentially per invoice with per-tool timeouts and `@guarded` wrappers. | Add configurable per-subgraph wall-clock budgets and Prometheus histograms per LangGraph node name for bottleneck tracking. |
+| **Checkpoint Pruning** | `PostgresSaver` stores every state transition indefinitely in `agent.checkpoints`. | Add a scheduled archival/pruning utility to compact checkpoints for finalized (`approved`/`rejected`) invoices older than N days. |
+| **Multi-Invoice Batch Fan-Out** | `FolderMonitor` processes up to `MAX_CONCURRENT_INVOICES` via thread pool inside a single `agent` process. | Support an optional queue-backed worker mode (Redis Streams / SQS) so multiple Kubernetes `agent` replicas consume invoices cooperatively. |

@@ -1,0 +1,724 @@
+# ==============================================================================
+# AI Invoice Auditor — CI/CD Pipeline (GitHub Actions)
+# ==============================================================================
+# Thin declarative wrapper over the shared `scripts/ci.sh` entrypoint.
+# Configured for `runs-on: self-hosted` (switch to `ubuntu-24.04` for
+# GitHub-hosted cloud runners). Installs CLIs into `$HOME/.local/bin` (zero
+# sudo required) and isolates Python deps per job in `$RUNNER_TEMP`.
+#
+# Fast DAG execution via `needs:`:
+#   Stage 1: lint-and-config (Ruff, Black --diff, Mypy, Compose/YAML/JSON, Helm lint/template)
+#   Stage 2+3 (PARALLEL): unit-and-ai-eval (>=60% cov) | sast-and-supply-chain |
+#                         load-plan-check | build-and-verify-images -> trivy-scan (SARIF summary)
+#   Stage 4 (main/tags/scheduled/manual): live-stack-and-dast (Checks 1,3,4,6 + Prometheus/Grafana + Locust)
+#   Stage 5 (main/tags): publish-images (GHCR + manifest inspect + SBOM)
+#                        -> dast-zap (OWASP ZAP OpenAPI scan)
+#                        -> deploy-minikube (basic k3d/Minikube K8s cluster + Helm atomic deploy + HPA + self-healing)
+#                        -> deploy-staging / deploy-production (GitHub Environment approval gate)
+# ==============================================================================
+
+name: AI Invoice Auditor CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Interrupt superseded PR pipelines, but never cancel main/tag release & deploy runs
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.11.13"
+  UV_VERSION: "0.6.14"
+  DOCKER_BUILDKIT: "1"
+  COMPOSE_BAKE: "false"
+  PYTHONDONTWRITEBYTECODE: "1"
+  UV_NO_CACHE: "1"
+  UV_LINK_MODE: "copy"
+  UV_HTTP_TIMEOUT: "300"
+  UV_HTTP_RETRIES: "5"
+  PIP_DEFAULT_TIMEOUT: "120"
+  TRIVY_CACHE_DIR: "/tmp/trivy-cache"
+  TRIVY_VERSION: "v0.77.0"
+  HELM_VERSION: "v3.17.3"
+  KUBECTL_VERSION: "v1.31.4"
+  K3D_VERSION: "v5.8.3"
+  K3S_IMAGE: "rancher/k3s:v1.31.4-k3s1"
+  GHCR_REGISTRY: "ghcr.io"
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  SEMGREP_SEND_METRICS: "off"
+  RAGAS_DO_NOT_TRACK: "true"
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # Stage 1 — Fast Quality, Type, Compose & Helm Configuration Gate (~45s)
+  # ----------------------------------------------------------------------------
+  lint-and-config:
+    name: "Stage 1: Lint, Types, Compose & Helm"
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated job venv, pinned uv, Helm & quality tools
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          if ! command -v helm >/dev/null 2>&1; then
+            curl -sfL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+            mv /tmp/linux-amd64/helm "$HOME/.local/bin/helm"
+            rm -rf /tmp/linux-amd64
+          fi
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
+          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+            ruff==0.17.8 black==26.12.0 mypy==2.5.0 types-requests types-PyYAML \
+            pyyaml==6.0.3 pydantic==2.14.3 pydantic-settings==2.16.3
+
+      - name: Run Stage 1 static quality & configuration gate
+        run: bash scripts/ci.sh lint
+
+      - name: Upload Stage 1 summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-summary
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-lint.md
+
+  # ----------------------------------------------------------------------------
+  # Stage 2A — Offline Unit, AI Evaluation, Observability & >=60% Coverage
+  # ----------------------------------------------------------------------------
+  unit-and-ai-eval:
+    name: "Stage 2A: Unit, AI Eval & >=60% Coverage"
+    runs-on: self-hosted
+    timeout-minutes: 30
+    needs: [lint-and-config]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Ensure OS OCR deps & install isolated Python test packages
+        run: |
+          if ! command -v tesseract >/dev/null 2>&1 || ! command -v pdftoppm >/dev/null 2>&1; then
+            if sudo -n true 2>/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils libmagic1 >/dev/null || \
+                sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils libmagic1t64 >/dev/null
+            else
+              echo "[ci] Note: tesseract-ocr or poppler-utils missing and passwordless sudo unavailable."
+              echo "[ci] Install once on self-hosted Linux runner: sudo apt-get install -y tesseract-ocr poppler-utils libmagic1"
+            fi
+          fi
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
+          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+            -r core_agents/requirements.txt -r tests/requirements.txt streamlit==1.67.0
+
+      - name: Run Stage 2A unit, AI evaluation & coverage suites
+        run: bash scripts/ci.sh unit
+
+      - name: Upload Stage 2A test & coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-unit.md
+            outputs/ci/junit-unit.xml
+            outputs/ci/coverage.xml
+            tests/unit/*.log
+
+  # ----------------------------------------------------------------------------
+  # Stage 2B — SAST (Semgrep Custom + OWASP), Trivy IaC/Secret/CVE & Red-Team / RAI
+  # ----------------------------------------------------------------------------
+  sast-and-supply-chain:
+    name: "Stage 2B: SAST, Trivy IaC/Secrets/CVEs & RAI"
+    runs-on: self-hosted
+    timeout-minutes: 25
+    needs: [lint-and-config]
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated job venv, Helm, Trivy & isolated Semgrep
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          if ! command -v helm >/dev/null 2>&1; then
+            curl -sfL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+            mv /tmp/linux-amd64/helm "$HOME/.local/bin/helm"
+            rm -rf /tmp/linux-amd64
+          fi
+          if ! command -v trivy >/dev/null 2>&1; then
+            curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/.local/bin" "${TRIVY_VERSION}"
+          fi
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
+          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+            -r core_agents/requirements.txt -r tests/requirements.txt
+          SAST_SPECS="$("${CI_VENV}/bin/python" -c 'from scripts.run_tests import parse_isolated_sast_specs; print(" ".join(parse_isolated_sast_specs()))')"
+          "${CI_VENV}/bin/uv" venv --clear "$HOME/.cache/invoice-auditor/semgrep-venv"
+          "${CI_VENV}/bin/uv" pip install --python "$HOME/.cache/invoice-auditor/semgrep-venv/bin/python" $SAST_SPECS
+
+      - name: Run Stage 2B SAST, Trivy & Red-Team security gates
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        run: bash scripts/ci.sh security
+
+      - name: Stage SARIF files for GitHub Code Scanning
+        if: always()
+        run: |
+          mkdir -p outputs/ci/sarif-upload
+          shopt -s nullglob
+          for sf in outputs/ci/*.sarif; do
+            cp "$sf" outputs/ci/sarif-upload/
+          done
+
+      - name: Upload SAST & Trivy SARIF to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/sarif-upload
+          category: sast-and-supply-chain
+
+      - name: Upload Stage 2B security artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-security.md
+            outputs/ci/*.sarif
+            outputs/ci/junit-security.xml
+            tests/security/*.log
+
+  # ----------------------------------------------------------------------------
+  # Stage 2C — Locust Load Plan & Offline Headless SLA Burst
+  # ----------------------------------------------------------------------------
+  load-plan-check:
+    name: "Stage 2C: Locust Load Plan & SLA Check"
+    runs-on: self-hosted
+    timeout-minutes: 15
+    needs: [lint-and-config]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated job venv & load test packages
+        run: |
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir "uv==${UV_VERSION}"
+          "${CI_VENV}/bin/uv" pip install --python "${CI_VENV}/bin/python" \
+            -r core_agents/requirements.txt -r tests/requirements.txt
+
+      - name: Run Stage 2C Locust load & SLA check
+        run: bash scripts/ci.sh load
+
+      - name: Upload Stage 2C load artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-load.md
+            outputs/ci/junit-load.xml
+            tests/unit/test_locust_load_plan.log
+
+  # ----------------------------------------------------------------------------
+  # Stage 3A — Container Build, Spec Check 5, Image Trivy & CycloneDX SBOM
+  # ----------------------------------------------------------------------------
+  build-and-verify-images:
+    name: "Stage 3A: Build Images, Check 5, Trivy & SBOM"
+    runs-on: self-hosted
+    timeout-minutes: 35
+    needs: [lint-and-config]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated PyYAML & Trivy CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          if ! command -v trivy >/dev/null 2>&1; then
+            curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/.local/bin" "${TRIVY_VERSION}"
+          fi
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+
+      - name: Build, verify Spec Check 5, scan images & export SBOMs
+        run: |
+          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
+          export DOCKER_CONFIG=/tmp/docker-config
+          bash scripts/ci.sh build-images --sbom-dir outputs/ci/sbom
+
+      - name: Upload Stage 3A build, SBOM & Trivy SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-images-reports
+          retention-days: 30
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-build-images.md
+            outputs/ci/sbom/
+            outputs/ci/trivy-image-*.sarif
+
+  # ----------------------------------------------------------------------------
+  # Stage 3B — Container Image Trivy Vulnerability Report & SARIF Summary
+  # ----------------------------------------------------------------------------
+  trivy-scan:
+    name: "Stage 3B: Trivy Image SARIF Summary"
+    runs-on: self-hosted
+    timeout-minutes: 15
+    needs: [build-and-verify-images]
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Download Stage 3A Trivy SARIF artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-images-reports
+          path: outputs/ci
+
+      - name: Summarize container image Trivy SARIF findings
+        run: bash scripts/ci.sh trivy-scan
+
+      - name: Stage image SARIF files for GitHub Code Scanning
+        if: always()
+        run: |
+          mkdir -p outputs/ci/sarif-images
+          shopt -s nullglob
+          for sf in outputs/ci/trivy-image-*.sarif; do
+            cp "$sf" outputs/ci/sarif-images/
+          done
+
+      - name: Upload container image SARIF to GitHub Code Scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: outputs/ci/sarif-images
+          category: trivy-container-images
+
+      - name: Upload Stage 3B Trivy summary artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-scan-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-trivy-scan.md
+            outputs/ci/trivy-image-*.sarif
+
+  # ----------------------------------------------------------------------------
+  # Stage 4 — Live 8-Container Stack Smoke, Spec Checks 1/3/4/6 & Locust Burst
+  # ----------------------------------------------------------------------------
+  live-stack-and-dast:
+    name: "Stage 4: Live 8-Container Stack Smoke & Locust"
+    runs-on: self-hosted
+    timeout-minutes: 40
+    needs:
+      - unit-and-ai-eval
+      - sast-and-supply-chain
+      - load-plan-check
+      - build-and-verify-images
+      - trivy-scan
+    if: >-
+      github.ref == 'refs/heads/main' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated PyYAML
+        run: |
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+
+      - name: Build images & run live 8-container stack smoke
+        run: |
+          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
+          export DOCKER_CONFIG=/tmp/docker-config
+          bash scripts/ci.sh build-images --skip-trivy
+          bash scripts/ci.sh smoke
+
+      - name: Upload Stage 4 smoke & stack log artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-smoke.md
+            outputs/ci/junit-smoke.xml
+            outputs/ci/stack_logs/
+            tests/integration/*.log
+            tests/security/*.log
+
+  # ----------------------------------------------------------------------------
+  # Stage 5A — Continuous Delivery: Publish & Verify Immutable Images on GHCR
+  # ----------------------------------------------------------------------------
+  publish-images:
+    name: "Stage 5A: Publish & Verify GHCR Images"
+    runs-on: self-hosted
+    timeout-minutes: 35
+    needs: [live-stack-and-dast]
+    permissions:
+      contents: read
+      packages: write
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated PyYAML
+        run: |
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+
+      - name: Build, publish & verify images on GitHub Container Registry (GHCR)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
+          export DOCKER_CONFIG=/tmp/docker-config
+          GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ -z "${GITHUB_TOKEN:-}" ] || ! printf '%s' "$GITHUB_TOKEN" | docker login "$GHCR_REGISTRY" -u "$GITHUB_ACTOR" --password-stdin; then
+            echo "[ci] GitHub Container Registry (GHCR) authentication unavailable — skipping publish cleanly."
+            mkdir -p outputs/ci/sbom
+            printf '# Stage 5a Summary — Publish Images\n- **Status:** SKIPPED CLEANLY (GHCR authentication unavailable in this workflow run)\n' > outputs/ci/summary-publish.md
+            cat outputs/ci/summary-publish.md
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              cat outputs/ci/summary-publish.md >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          bash scripts/ci.sh build-images --skip-trivy --sbom-dir outputs/ci/sbom
+          SHA_TAG="sha-${GITHUB_SHA:0:7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            bash scripts/ci.sh publish "$GHCR_IMAGE_PREFIX" "${GITHUB_REF_NAME}" "$SHA_TAG" "$GITHUB_SHA"
+          else
+            bash scripts/ci.sh publish "$GHCR_IMAGE_PREFIX" "$SHA_TAG" "$GITHUB_SHA" "main" "latest"
+          fi
+
+      - name: Upload Stage 5A publish & SBOM artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-reports
+          retention-days: 30
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-publish.md
+            outputs/ci/sbom/
+
+  # ----------------------------------------------------------------------------
+  # Stage 5B — OWASP ZAP OpenAPI DAST Scan (Soft-Fail with Alert Summary)
+  # ----------------------------------------------------------------------------
+  dast-zap:
+    name: "Stage 5B: OWASP ZAP OpenAPI DAST Scan"
+    runs-on: self-hosted
+    timeout-minutes: 15
+    continue-on-error: true
+    needs: [publish-images]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated PyYAML
+        run: |
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+
+      - name: Run OWASP ZAP OpenAPI DAST scan
+        run: |
+          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
+          export DOCKER_CONFIG=/tmp/docker-config
+          bash scripts/ci.sh dast-zap
+
+      - name: Upload Stage 5B ZAP DAST artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dast-zap-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-dast-zap.md
+            outputs/ci/zap/
+
+  # ----------------------------------------------------------------------------
+  # Stage 5C — Basic Kubernetes Cluster (KUBECONFIG / k3d / Minikube) Helm Deploy
+  # Set KUBECONFIG or KUBECONFIG_B64 in GitHub Actions Secrets to deploy into a
+  # persistent Docker Desktop, Minikube, or cloud cluster; otherwise uses active
+  # Minikube on the self-hosted runner or spins up a basic ephemeral k3d cluster.
+  # ----------------------------------------------------------------------------
+  deploy-minikube:
+    name: "Stage 5C: Basic Kubernetes (k3d/Minikube) Helm Deploy"
+    runs-on: self-hosted
+    timeout-minutes: 25
+    continue-on-error: true
+    needs: [publish-images]
+    environment:
+      name: minikube
+    permissions:
+      contents: read
+      packages: read
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Prepare isolated PyYAML & pinned kubectl, Helm, k3d
+        env:
+          KUBECONFIG: ${{ secrets.KUBECONFIG }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          CI_VENV="${RUNNER_TEMP}/ci-venv-${GITHUB_JOB}"
+          python3 -m venv "$CI_VENV"
+          echo "${CI_VENV}/bin" >> "$GITHUB_PATH"
+          "${CI_VENV}/bin/pip" install -q --no-cache-dir pyyaml==6.0.3
+          if ! command -v kubectl >/dev/null 2>&1; then
+            curl -sfL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o "$HOME/.local/bin/kubectl"
+            chmod +x "$HOME/.local/bin/kubectl"
+          fi
+          if ! command -v helm >/dev/null 2>&1; then
+            curl -sfL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+            mv /tmp/linux-amd64/helm "$HOME/.local/bin/helm"
+            rm -rf /tmp/linux-amd64
+          fi
+          if [ -z "${KUBECONFIG:-}" ] && [ -z "${KUBECONFIG_B64:-}" ] && ! command -v k3d >/dev/null 2>&1; then
+            curl -sfL "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64" -o "$HOME/.local/bin/k3d"
+            chmod +x "$HOME/.local/bin/k3d"
+          fi
+
+      - name: Deploy & verify Helm chart on Kubernetes cluster
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KUBECONFIG: ${{ secrets.KUBECONFIG }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          mkdir -p /tmp/docker-config && printf '{"auths":{}}\n' > /tmp/docker-config/config.json
+          export DOCKER_CONFIG=/tmp/docker-config
+          GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${GITHUB_TOKEN:-}" ]; then
+            printf '%s' "$GITHUB_TOKEN" | docker login "$GHCR_REGISTRY" -u "$GITHUB_ACTOR" --password-stdin || true
+          fi
+          bash scripts/ci.sh deploy-minikube "$GHCR_IMAGE_PREFIX" "sha-${GITHUB_SHA:0:7}"
+
+      - name: Upload Stage 5C Kubernetes deploy summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-minikube-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-deploy-minikube.md
+
+  # ----------------------------------------------------------------------------
+  # Stage 5D — Opt-In Staging Deploy (auto on main when DEPLOY_HOST is set)
+  # ----------------------------------------------------------------------------
+  deploy-staging:
+    name: "Stage 5D: Staging Deploy (Opt-In)"
+    runs-on: self-hosted
+    timeout-minutes: 10
+    needs: [publish-images]
+    environment:
+      name: staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy promoted SHA tag to staging
+        env:
+          DEPLOY_ENVIRONMENT: staging
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          trap 'rm -f /tmp/ci_deploy_key' EXIT
+          GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${DEPLOY_SSH_KEY:-}" ]; then
+            umask 077
+            printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/ci_deploy_key
+            chmod 600 /tmp/ci_deploy_key
+            export DEPLOY_SSH_KEY_FILE=/tmp/ci_deploy_key
+          fi
+          bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "sha-${GITHUB_SHA:0:7}"
+
+      - name: Upload Stage 5D staging deploy summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-staging-reports
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-deploy.md
+
+  # ----------------------------------------------------------------------------
+  # Stage 5E — Protected Production Deploy (GitHub Environment Gate on v*.*.* tags)
+  # Configure Required Reviewers on the `production` GitHub Environment to require
+  # manual approval before this job executes.
+  # ----------------------------------------------------------------------------
+  deploy-production:
+    name: "Stage 5E: Production Deploy (Protected Gate)"
+    runs-on: self-hosted
+    timeout-minutes: 10
+    needs: [publish-images]
+    environment:
+      name: production
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy release tag to production
+        env:
+          DEPLOY_ENVIRONMENT: production
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          trap 'rm -f /tmp/ci_deploy_key' EXIT
+          GHCR_IMAGE_PREFIX="${GHCR_REGISTRY}/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${DEPLOY_SSH_KEY:-}" ]; then
+            umask 077
+            printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/ci_deploy_key
+            chmod 600 /tmp/ci_deploy_key
+            export DEPLOY_SSH_KEY_FILE=/tmp/ci_deploy_key
+          fi
+          bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "${GITHUB_REF_NAME}"
+
+      - name: Upload Stage 5E production deploy summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-production-reports
+          retention-days: 30
+          if-no-files-found: ignore
+          path: |
+            outputs/ci/summary-deploy.md

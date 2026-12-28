@@ -1,0 +1,36 @@
+# Per-Dockerfile ignore file for core_agents/Dockerfile (BuildKit).
+# Ignore everything in the root context by default so secrets (.env), data
+# volumes, outputs, tests, docs, and other services are never sent to the
+# daemon or able to bust the agent build cache.
+*
+
+# Allow only files copied into the agent image
+!main.py
+!core_agents
+!core_agents/requirements.txt
+!core_agents/**
+!api
+!api/**
+!config
+!config/**
+!integrations
+!integrations/**
+!mcp_servers
+!mcp_servers/**
+!a2a_servers
+!a2a_servers/**
+!prompts
+!prompts/**
+!workflows
+!workflows/**
+
+# Exclude Docker build files, secrets, Python bytecode, and caches
+core_agents/Dockerfile
+core_agents/Dockerfile.dockerignore
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
