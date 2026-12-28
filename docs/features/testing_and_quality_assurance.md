@@ -174,7 +174,7 @@ trivy fs --scanners vuln --severity CRITICAL --exit-code 1 --skip-dirs .git,logs
 docker compose up --build -d
 python3 scripts/run_tests.py --no-install --integration
 locust -f tests/integration/locustfile.py --headless -u 20 -r 4 -t 30s --host http://127.0.0.1:8000 --only-summary
-zaproxy -cmd -quickurl http://127.0.0.1:8000/health/live -quickout outputs/zap_report.xml
+zaproxy -cmd -dir /tmp/zap_ci -host 127.0.0.1 -port 18090 -quickurl http://127.0.0.1:8000/health/live -quickout outputs/zap_report.xml
 ```
 
 ---
@@ -214,7 +214,7 @@ zaproxy -cmd -quickurl http://127.0.0.1:8000/health/live -quickout outputs/zap_r
 | [test_code_quality_and_typing.py](../../tests/unit/test_code_quality_and_typing.py) | [test_code_quality_and_typing.log](../../tests/unit/test_code_quality_and_typing.log) | **`ruff`**, **`black`**, **`mypy`**, **`pytest-cov`** — fatal/security lint gate, formatting verification, static typing on 5 strict core modules, and end-to-end `>= 90%` coverage gate |
 | [test_sast_and_supply_chain.py](../../tests/security/test_sast_and_supply_chain.py) | [test_sast_and_supply_chain.log](../../tests/security/test_sast_and_supply_chain.log) | **`semgrep`** & **`trivy`** — offline custom SAST scan (0 blocking findings), IaC Dockerfile/Compose scan (0 HIGH/CRITICAL), tracked-file secret scan (0 leaks), and dependency CRITICAL CVE scan (0 CRITICAL) |
 | [test_locust_load_plan.py](../../tests/unit/test_locust_load_plan.py) | [test_locust_load_plan.log](../../tests/unit/test_locust_load_plan.log) | **`locust`** — validates [locustfile.py](../../tests/integration/locustfile.py), CI SLA exit-code listener, and runs a real headless Locust CLI burst against an ephemeral Agent FastAPI server (0% failures + CSV stats artifact) |
-| [test_owasp_zap_dast.py](../../tests/security/test_owasp_zap_dast.py) | [test_owasp_zap_dast.log](../../tests/security/test_owasp_zap_dast.log) | **`OWASP ZAP`** — validates [zap_rules.tsv](../../tests/security/zap_rules.tsv), runs offline OWASP Top-10 HTTP DAST probes (XSS, traversal, SQLi, method guards, no stack-trace leaks), and executes live headless `zaproxy` quick-scan when stack is running |
+| [test_owasp_zap_dast.py](../../tests/security/test_owasp_zap_dast.py) | [test_owasp_zap_dast.log](../../tests/security/test_owasp_zap_dast.log) | **`OWASP ZAP`** — validates [zap_rules.tsv](../../tests/security/zap_rules.tsv), runs offline OWASP Top-10 HTTP DAST probes (XSS, traversal, SQLi, method guards, no stack-trace leaks), and executes live headless `zaproxy` quick-scan on an ephemeral localhost port & isolated `-dir` home when the stack is running |
 | [test_e2e_and_chaos_live.py](../../tests/integration/test_e2e_and_chaos_live.py) | [test_e2e_and_chaos_live.log](../../tests/integration/test_e2e_and_chaos_live.log) | Live Docker stack E2E — live OpenAPI & health contracts, 20-request concurrent load/p95 SLA smoke, live duplicate upload idempotency, full upload -> HITL -> HTML/PDF -> Q&A lifecycle, live DR reindex, optional Playwright browser E2E |
 | [test_email_pipeline_live.py](../../tests/integration/test_email_pipeline_live.py) | [test_email_pipeline_live.log](../../tests/integration/test_email_pipeline_live.log) | Live PostgreSQL + email pipeline ingestion & synthetic test-row teardown cleanup with clear skip diagnostics when Postgres/IMAP is offline |
 

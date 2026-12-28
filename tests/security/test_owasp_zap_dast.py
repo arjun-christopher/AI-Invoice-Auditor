@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +53,13 @@ def _find_zap() -> str | None:
         if found:
             return found
     return None
+
+
+def _free_local_port() -> int:
+    """Reserve and return an available ephemeral localhost TCP port for headless ZAP."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def test_zap_policy_rules_tsv_integrity():
@@ -136,11 +144,20 @@ def test_live_owasp_zap_quick_scan_against_agent_api(tmp_path: Path):
         log.warning("SKIP [3/3]: %s", reason)
         pytest.skip(reason)
 
+    zap_port = _free_local_port()
+    zap_home = tmp_path / "zap_home"
+    zap_home.mkdir(exist_ok=True)
     report_xml = tmp_path / "zap_report.xml"
     proc = subprocess.run(
         [
             zap_bin,
             "-cmd",
+            "-dir",
+            str(zap_home),
+            "-host",
+            "127.0.0.1",
+            "-port",
+            str(zap_port),
             "-quickurl",
             "http://127.0.0.1:8000/health/live",
             "-quickout",
@@ -151,8 +168,11 @@ def test_live_owasp_zap_quick_scan_against_agent_api(tmp_path: Path):
         timeout=180,
         check=False,
     )
-    log.info("  zaproxy exit=%d | report_exists=%s", proc.returncode, report_xml.is_file())
-    assert report_xml.is_file(), f"ZAP failed to generate XML report: {proc.stderr[:300]}"
+    log.info("  zaproxy port=%d exit=%d | report_exists=%s", zap_port, proc.returncode, report_xml.is_file())
+    assert report_xml.is_file(), (
+        f"ZAP failed to generate XML report (port={zap_port}, rc={proc.returncode}): "
+        f"{(proc.stderr or proc.stdout)[:400]}"
+    )
     xml_txt = report_xml.read_text(encoding="utf-8", errors="replace")
     # riskcode 3 = High
     assert "<riskcode>3</riskcode>" not in xml_txt, "OWASP ZAP reported High-risk vulnerability!"
