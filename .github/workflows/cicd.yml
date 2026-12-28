@@ -781,23 +781,28 @@ jobs:
             outputs/ci/summary-deploy.md
 
   # ----------------------------------------------------------------------------
-  # Stage 5E — Protected Production Deploy (GitHub Environment Gate on v*.*.* tags)
-  # Configure Required Reviewers on the `production` GitHub Environment to require
-  # manual approval before this job executes.
+  # Stage 5E — Protected Production Deploy (Approval Gate after all Stage 5 jobs)
+  # Runs on push to main (no tag needed) and on v*.*.* tags after publish-images,
+  # dast-zap, deploy-minikube, and deploy-staging finish. Configure Required
+  # Reviewers on the `production` GitHub Environment to pause for manual approval.
   # ----------------------------------------------------------------------------
   deploy-production:
     name: "Stage 5E: Production Deploy (Protected Gate)"
     runs-on: self-hosted
     timeout-minutes: 10
-    needs: [publish-images]
+    needs: [publish-images, dast-zap, deploy-minikube, deploy-staging]
     environment:
       name: production
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.publish-images.result == 'success' &&
+      (needs.deploy-staging.result == 'success' || needs.deploy-staging.result == 'skipped')
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Deploy release tag to production
+      - name: Deploy approved release to production
         env:
           DEPLOY_ENVIRONMENT: production
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -814,7 +819,12 @@ jobs:
             chmod 600 "$DEPLOY_KEY_FILE"
             export DEPLOY_SSH_KEY_FILE="$DEPLOY_KEY_FILE"
           fi
-          bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="sha-${GITHUB_SHA:0:7}"
+          fi
+          bash scripts/ci.sh deploy "$GHCR_IMAGE_PREFIX" "$RELEASE_TAG"
 
       - name: Upload Stage 5E production deploy summary artifact
         if: always()

@@ -31,13 +31,14 @@ flowchart LR
     zap["5b. dast-zap<br/>(OWASP ZAP OpenAPI scan,<br/>JSON alert summary, soft-fail)"]
     mk["5c. deploy-minikube<br/>(Basic k3d / Minikube cluster +<br/>Helm --wait --atomic + HPA, soft-fail)"]
     stg["5d. deploy-staging<br/>(Opt-in SSH Compose deploy)"]
-    prod["5e. deploy-production<br/>(Protected Environment gate on v*.*.*)"]
+    prod["5e. deploy-production<br/>(Protected Environment approval gate)"]
 
     lint --> unit & sast & load & build
     build --> trivy
     unit & sast & load & build & trivy --> smoke
     smoke --> pub
-    pub --> zap & mk & stg & prod
+    pub --> zap & mk & stg
+    zap & mk & stg --> prod
 ```
 
 ---
@@ -54,7 +55,7 @@ flowchart LR
 | **5b. OWASP ZAP DAST** | `dast-zap` | `bash scripts/ci.sh dast-zap` | — | Soft-fail | Soft-fail | — |
 | **5c. Basic K8s Helm Deploy** | `deploy-minikube` | `bash scripts/ci.sh deploy-minikube <prefix> <tag>` | — | Auto *(soft-fail)* | Auto *(soft-fail)* | — |
 | **5d. Staging Deploy** | `deploy-staging` | `bash scripts/ci.sh deploy <prefix> <tag>` | — | Auto *(opt-in)* | — | — |
-| **5e. Production Deploy** | `deploy-production` | `bash scripts/ci.sh deploy <prefix> <tag>` | — | — | **Protected Environment Approval** | — |
+| **5e. Production Deploy** | `deploy-production` | `bash scripts/ci.sh deploy <prefix> <tag>` | — | **Protected Environment Approval** *(after 5a–5d finish)* | **Protected Environment Approval** | — |
 
 ### Key Security, Quality & Reliability Highlights
 
@@ -100,10 +101,17 @@ GitHub Actions automatically discovers [`.github/workflows/cicd.yml`](../../.git
 1. **Workflow & GHCR Permissions:**
    - Open your GitHub repository → **Settings → Actions → General → Workflow permissions**.
    - Keep default `GITHUB_TOKEN` least-privilege (`Read repository contents and packages permissions`); [`.github/workflows/cicd.yml`](../../.github/workflows/cicd.yml) grants elevated job-level `permissions:` only where needed (`actions: read` + `security-events: write` on SAST/Trivy jobs and `packages: write` on `publish-images`).
-2. **GitHub Environments & Production Manual Approval Gate:**
-   - Open **Settings → Environments** and create `minikube`, `staging`, and `production`.
-   - On **`production`**, enable **Required reviewers** and add release approvers so `deploy-production` pauses on `v*.*.*` tags until explicitly approved.
-   - Optionally restrict `production` deployment branches/tags to `v*.*.*`.
+2. **Setting Up the `production` GitHub Environment (Manual Approval Gate on `main`):**
+   Stage 5E (`deploy-production`) automatically waits until **all prior jobs (`publish-images`, `dast-zap`, `deploy-minikube`, `deploy-staging`) complete** on a push to `main` (no `v*.*.*` tag required), then pauses for manual approval via the **`production`** GitHub Environment:
+   1. **Prerequisite:** GitHub Environment protection rules (**Required reviewers**) are available on **public** repositories (GitHub Free) or **private** repositories on **GitHub Pro / Team / Enterprise**. *(To switch a repo to public: **Settings → General → Danger Zone → Change repository visibility**.)*
+   2. Open your repository → **Settings → Environments**.
+   3. Create `minikube`, `staging`, and **`production`** (click **New environment** → enter **`production`** → **Configure environment**).
+   4. Inside **`production`**, under **Deployment protection rules**:
+      - Check **Required reviewers** and add yourself / release approvers (up to 6).
+      - Under **Deployment branches and tags**, leave **All branches and tags** selected (or add **`main`** under *Selected branches and tags* so pushes to `main` are allowed without creating a tag).
+      - Click **Save protection rules**.
+   5. *(Optional)* Add `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_PATH`, and `DEPLOY_SSH_KEY` under **Environment secrets** on the `production` environment if deploying over SSH.
+   6. **How to approve a run:** Push to `main` → wait for Stages 1–5D to finish → Stage 5E turns yellow (**Waiting**) → open the run under **Actions** → click **Review deployments** → check **`production`** → click **Approve and deploy** (or **Reject**).
 3. **Optional Repository / Environment Secrets & Variables (**Settings → Secrets and variables → Actions**):**
 
 | Secret / Variable | Type & Scope | Purpose |

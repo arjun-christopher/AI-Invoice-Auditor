@@ -227,9 +227,15 @@ def test_github_actions_pipeline_structure_pinned_versions_and_parallel_dag():
 
     assert jobs["deploy-staging"]["needs"] == ["publish-images"]
     assert jobs["deploy-staging"]["environment"]["name"] == "staging"
-    assert jobs["deploy-production"]["needs"] == ["publish-images"]
+    assert set(jobs["deploy-production"]["needs"]) == {
+        "publish-images",
+        "dast-zap",
+        "deploy-minikube",
+        "deploy-staging",
+    }
     assert jobs["deploy-production"]["environment"]["name"] == "production"
-    assert "refs/tags/v" in str(jobs["deploy-production"].get("if", ""))
+    prod_if = str(jobs["deploy-production"].get("if", ""))
+    assert "refs/heads/main" in prod_if and "refs/tags/v" in prod_if
 
     assert not re.search(r"AKIA[0-9A-Z]{16}|sk-lf-[0-9a-f-]{12,}", raw)
     log.info("PASS [2/8]: GitHub Actions pipeline validated (12 jobs, pinned versions, parallel DAG, SARIF, GHCR, Helm)")
